@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}AI Conference{% endblock %}</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body data-open="{{ open_section or '' }}">
+  <div class="shell">
+    {% include "sidebar.html" %}
+    <main class="main">
+      {% if notice %}<p class="notice">{{ notice }}</p>{% endif %}
+      {% block content %}{% endblock %}
+    </main>
+  </div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

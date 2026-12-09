@@ -1,0 +1,57 @@
+{% import "icons.html" as ico %}
+<div class="overlay bench">
+  <a class="overlay-bg" href="/chats/{{ chat.id|q }}"></a>
+  <div class="bench-sheet">
+    <div class="dialog-head">
+      <span class="muted-ico">{{ ico.scale(16) }}</span>
+      <div style="flex:1">
+        <h2>Сравнение агентов</h2>
+        <p class="empty-note">{{ live_count }} чатов · проверка относится к открытому чату</p>
+      </div>
+      {% include "home_link.html" %}
+      <a class="icon-btn" href="/chats/{{ chat.id|q }}">{{ ico.x(16) }}</a>
+    </div>
+    <div class="bench-body">
+      <figure class="chart-card">
+        <figcaption>100 − доля ответов с галлюцинацией, % (на проверке и подтверждённые)</figcaption>
+        <svg viewBox="0 0 640 220" class="chart">
+          {% for row in compare_rows %}
+            {% set y = loop.index0 * 28 %}
+            {% set w = (row.inverse / 100 * 360) if row.inverse else 0 %}
+            <text x="0" y="{{ y + 16 }}" fill="#a3a3a3" font-size="11">{{ row.name }}</text>
+            <rect x="180" y="{{ y + 6 }}" width="360" height="12" rx="3" fill="#262626"></rect>
+            <rect x="180" y="{{ y + 6 }}" width="{{ w }}" height="12" rx="3" fill="{{ row.color }}"></rect>
+            <text x="548" y="{{ y + 16 }}" fill="#e5e5e5" font-size="11">{{ row.inverse }}</text>
+          {% endfor %}
+        </svg>
+      </figure>
+      <figure class="chart-card">
+        <figcaption>Средняя оценка качества</figcaption>
+        <svg viewBox="0 0 640 220" class="chart">
+          {% for row in compare_rows %}
+            {% set y = loop.index0 * 28 %}
+            {% set w = row.quality / 100 * 360 %}
+            <text x="0" y="{{ y + 16 }}" fill="#a3a3a3" font-size="11">{{ row.name }}</text>
+            <rect x="180" y="{{ y + 6 }}" width="360" height="12" rx="3" fill="#262626"></rect>
+            <rect x="180" y="{{ y + 6 }}" width="{{ w }}" height="12" rx="3" fill="{{ row.color }}"></rect>
+            <text x="548" y="{{ y + 16 }}" fill="#e5e5e5" font-size="11">{{ row.quality|round }}</text>
+          {% endfor %}
+        </svg>
+      </figure>
+      <figure class="chart-card">
+        <figcaption>Число ответов в выборке</figcaption>
+        <svg viewBox="0 0 640 {{ compare_rows|length * 28 + 8 }}" class="chart">
+          {% set max_answers = compare_rows|map(attribute='answers')|max %}
+          {% for row in compare_rows %}
+            {% set y = loop.index0 * 28 %}
+            {% set w = (row.answers / max_answers * 360) if max_answers else 0 %}
+            <text x="0" y="{{ y + 16 }}" fill="#a3a3a3" font-size="11">{{ row.name }}</text>
+            <rect x="180" y="{{ y + 6 }}" width="360" height="12" rx="3" fill="#262626"></rect>
+            <rect x="180" y="{{ y + 6 }}" width="{{ w }}" height="12" rx="3" fill="{{ row.color }}"></rect>
+            <text x="548" y="{{ y + 16 }}" fill="#e5e5e5" font-size="11">{{ row.answers }}</text>
+          {% endfor %}
+        </svg>
+      </figure>
+    </div>
+  </div>
+</div>

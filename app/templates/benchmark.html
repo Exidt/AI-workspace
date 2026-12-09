@@ -1,0 +1,183 @@
+{% extends "base.html" %}
+{% import "icons.html" as ico %}
+{% block title %}Бенчмарк · AI Conference{% endblock %}
+{% block content %}
+<div class="overlay bench">
+  <a class="overlay-bg" href="/"></a>
+  <div class="bench-sheet">
+    <div class="dialog-head">
+      <span class="muted-ico">{{ ico.flask_conical(16) }}</span>
+      <div style="flex:1">
+        <h2>Бенчмарк моделей</h2>
+        <p class="empty-note">
+          {% if use_custom %}{{ custom_tasks|length }} своих заданий
+          {% else %}{{ task_list|length }} заданий · стандартный набор{% endif %}
+        </p>
+      </div>
+      {% include "home_link.html" %}
+      <a class="icon-btn" href="/" title="Закрыть">{{ ico.x(16) }}</a>
+    </div>
+    <div class="bench-body">
+      <form method="post" action="/benchmark" id="bench-form">
+        <div class="model-pills">
+          {% for row in rows %}
+            {% set raw = counts.get(row.model.id, '1') %}
+            <label class="model-pill">
+              <i style="background:{{ row.model.color or '#3b82f6' }}"></i>
+              <span>{{ row.model.name }}</span>
+              <em>{% if row.model.role == 'judge' %}судья{% else %}учёный{% endif %}</em>
+              <input name="count_{{ row.model.id }}" value="{{ raw }}" inputmode="numeric">
+            </label>
+          {% endfor %}
+        </div>
+        <p class="empty-note">В связке {{ scientist_count }} уч. и {{ judge_count }} суд. У каждой модели по умолчанию 1, число рядом можно увеличить.</p>
+
+        <section class="block">
+          <p class="block-title">По меткам галлюцинаций</p>
+          {% if inverse %}
+            <figure class="chart-card">
+              <figcaption>100 − доля ответов с галлюцинацией, % (на проверке и подтверждённые)</figcaption>
+              <svg viewBox="0 0 640 230" class="chart">
+                <path d="{{ inverse.poly }}" fill="none" stroke="#7aa2e3" stroke-width="2"></path>
+                {% for point in inverse.coords %}
+                  <circle cx="{{ point.x }}" cy="{{ point.y }}" r="4" fill="{{ point.color }}"></circle>
+                  <text x="{{ point.x }}" y="{{ point.y - 8 }}" text-anchor="middle" fill="#e5e5e5" font-size="10">{{ point.value }}</text>
+                {% endfor %}
+              </svg>
+            </figure>
+          {% endif %}
+          <p class="empty-note">
+            Подтверждено {{ shares|sum(attribute='confirmed') }} · на проверке {{ shares|sum(attribute='possible') }} · ложных {{ shares|sum(attribute='falseMarks') }} · размечено {{ shares|sum(attribute='marked') }}
+          </p>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Модель</th><th>Размечено</th><th>Подтверждено</th><th>Возможные</th><th>Ложные</th><th>Обратная, %</th></tr></thead>
+              <tbody>
+                {% for row in shares|sort(attribute='answers', reverse=true) %}
+                  <tr>
+                    <td><i class="dot" style="background:{{ row.model.color or '#a3a3a3' }}"></i>{{ row.model.name }} <span class="empty-note">· {% if row.model.role == 'judge' %}судья{% else %}учёный{% endif %}</span></td>
+                    <td class="mono">{{ row.marked }}</td>
+                    <td class="mono danger">{{ row.confirmed }}</td>
+                    <td class="mono">{{ row.possible }}</td>
+                    <td class="mono">{{ row.falseMarks }}</td>
+                    <td class="mono">{{ row.inverse }}</td>
+                  </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <p class="block-title">Выберите тип данных</p>
+        <div class="type-row">
+          <a class="{% if not use_custom %}on{% endif %}" href="/benchmark">Стандартный</a>
+          <a href="/benchmark?set=question">Вопросы</a>
+          <a href="/benchmark?set=hallucination">Галлюцинации</a>
+          <a class="{% if use_custom %}on{% endif %}" href="/benchmark?set=custom">Свой</a>
+        </div>
+
+        {% if use_custom %}
+          <div class="custom-box">
+            <p class="block-title">Своё задание</p>
+            <input name="task_label" placeholder="Название темы" value="Своя тема">
+            <input type="hidden" name="task_topic" value="custom">
+            <textarea name="task_prompt" rows="2" placeholder="Текст задания, по которому прогонять модели"></textarea>
+            <input type="hidden" name="task_title" value="">
+            <button type="submit" class="btn ghost">Добавить в бенчмарк</button>
+            <ul>
+              {% for task in custom_tasks %}
+                <li><span class="empty-note">{{ task.topicLabel }} · </span>{{ task.prompt }}</li>
+              {% endfor %}
+            </ul>
+          </div>
+        {% endif %}
+        <button type="submit" class="btn accent">Запустить бенчмарк</button>
+      </form>
+
+      <div class="progress done"><span>Готово</span><span>100%</span><i></i></div>
+
+      {% if scientists %}
+        <section class="block">
+          <div class="leader">Учёные, лучший по итогу: <strong>{{ scientists[0].model.name }}</strong> <b>{{ scientists[0].score }}</b></div>
+          {% if scientists %}
+            {% set cols = scientists[0].byTopic %}
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>Модель</th><th>Итог</th>{% for topic in cols %}<th>{{ topic.label }}</th>{% endfor %}</tr>
+                </thead>
+                <tbody>
+                  {% for row in scientists %}
+                    <tr class="{% if loop.first %}lead{% endif %}">
+                      <td>{{ row.model.name }}</td>
+                      <td class="mono">{{ row.score }}</td>
+                      {% for topic in row.byTopic %}<td class="mono">{{ topic.score }}</td>{% endfor %}
+                    </tr>
+                  {% endfor %}
+                </tbody>
+              </table>
+            </div>
+          {% endif %}
+        </section>
+      {% endif %}
+      {% if judges %}
+        <section class="block">
+          <div class="leader">Судьи, лучший по итогу: <strong>{{ judges[0].model.name }}</strong> <b>{{ judges[0].score }}</b></div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Модель</th><th>Итог</th><th>Риск</th></tr></thead>
+              <tbody>
+                {% for row in judges %}
+                  <tr class="{% if loop.first %}lead{% endif %}"><td>{{ row.model.name }}</td><td class="mono">{{ row.score }}</td><td class="mono">{{ row.hallRisk }}</td></tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      {% endif %}
+
+      {% if ensemble %}
+        <figure class="chart-card">
+          <figcaption>{{ ensemble_caption }}</figcaption>
+          <svg viewBox="0 0 640 230" class="chart">
+            <path d="{{ ensemble.poly }}" fill="none" stroke="#7aa2e3" stroke-width="2"></path>
+            {% for point in ensemble.coords %}
+              <circle cx="{{ point.x }}" cy="{{ point.y }}" r="{% if point.optimum %}6{% else %}3{% endif %}" fill="{% if point.optimum %}#22c55e{% else %}#7aa2e3{% endif %}"></circle>
+              <text x="{{ point.x }}" y="{{ point.y - 8 }}" text-anchor="middle" fill="#e5e5e5" font-size="10">{{ point.label }} · {{ point.value }}</text>
+            {% endfor %}
+          </svg>
+        </figure>
+      {% endif %}
+
+      <section class="block">
+        <div class="leader">На типе «Вопросы» {% if question_rank %}лучше справляется <strong>{{ question_rank[0].model.name }}</strong> <b>{{ question_rank[0].inverse }}</b>{% endif %}</div>
+        <p class="empty-note">{{ question_cases }} вопросов · один список для всех моделей</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Модель</th><th>В зачёте</th><th>Справилась</th><th>Не справилась</th><th>На типе, %</th></tr></thead>
+            <tbody>
+              {% for row in question_rank %}
+                <tr><td>{{ row.model.name }}</td><td class="mono">{{ row.judged or '—' }}</td><td class="mono">{{ row.handled if row.judged else '—' }}</td><td class="mono danger">{{ row.failed if row.judged else '—' }}</td><td class="mono">{{ row.inverse if row.judged else '—' }}</td></tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </section>
+      <section class="block">
+        <div class="leader">На типе «Галлюцинации» {% if hall_rank %}лучше справляется <strong>{{ hall_rank[0].model.name }}</strong> <b>{{ hall_rank[0].inverse }}</b>{% endif %}</div>
+        <p class="empty-note">{{ hall_cases }} случаев · один список для всех моделей</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Модель</th><th>В зачёте</th><th>Справилась</th><th>Не справилась</th><th>На типе, %</th></tr></thead>
+            <tbody>
+              {% for row in hall_rank %}
+                <tr><td>{{ row.model.name }}</td><td class="mono">{{ row.judged or '—' }}</td><td class="mono">{{ row.handled if row.judged else '—' }}</td><td class="mono danger">{{ row.failed if row.judged else '—' }}</td><td class="mono">{{ row.inverse if row.judged else '—' }}</td></tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  </div>
+</div>
+{% endblock %}

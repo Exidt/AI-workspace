@@ -1,0 +1,56 @@
+{% import "icons.html" as ico %}
+<div class="overlay">
+  <a class="overlay-bg" href="/chats/{{ chat.id|q }}"></a>
+  <form class="dialog wide" method="post" action="{% if editing.id %}/models/{{ editing.id|q }}{% else %}/models{% endif %}">
+    <input type="hidden" name="next" value="/chats/{{ chat.id|q }}">
+    <div class="dialog-head">
+      <h2>{% if editing.id %}Редактировать модель{% else %}Добавить модель{% endif %}</h2>
+      {% include "home_link.html" %}
+      <a class="icon-btn" href="/chats/{{ chat.id|q }}">{{ ico.x(16) }}</a>
+    </div>
+    <div class="dialog-body">
+      {% if editing.isCrossProvider %}
+        <p class="cross-note"><span class="warn-ico">{{ ico.alert_triangle(14) }}</span> Кросс-провайдер: имя модели обязательно.</p>
+      {% endif %}
+      <label><span class="field-label">Имя</span><input name="name" value="{{ editing.name }}" placeholder="Если пусто — соберётся из модели и роли"></label>
+      <label><span class="field-label">Провайдер</span>
+        <select name="provider">
+          {% for item in providers %}
+            <option value="{{ item.provider }}" {% if editing.provider == item.provider %}selected{% endif %}>{{ provider_label(item.provider) }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label><span class="field-label">Модель</span>
+        <select name="model">
+          {% for item in providers %}
+            {% for name in item.models %}
+              <option value="{{ name }}" {% if editing.model == name %}selected{% endif %}>{{ name }}</option>
+            {% endfor %}
+          {% endfor %}
+        </select>
+      </label>
+      <label><span class="field-label">Роль</span>
+        <select name="role">
+          <option value="scientist" {% if editing.role == 'scientist' %}selected{% endif %}>учёный</option>
+          <option value="judge" {% if editing.role == 'judge' %}selected{% endif %}>судья</option>
+        </select>
+      </label>
+      <label><span class="field-label">System prompt</span><textarea name="system_prompt" rows="4">{{ editing.systemPrompt }}</textarea></label>
+      <div class="colors">
+        <span class="field-label">Цвет</span>
+        {% for color in colors %}
+          <label class="swatch"><input type="radio" name="color" value="{{ color }}" {% if (editing.color or '#3b82f6') == color %}checked{% endif %}><i style="background:{{ color }}"></i></label>
+        {% endfor %}
+      </div>
+      <label class="check"><input type="checkbox" name="is_cross_provider" value="1" {% if editing.isCrossProvider %}checked{% endif %}> кросс-провайдер</label>
+    </div>
+    <div class="dialog-foot">
+      {% if editing.id %}
+        <button type="submit" class="btn ghost" formaction="/models/{{ editing.id|q }}/delete">{{ ico.trash_2(14) }} Удалить</button>
+      {% else %}
+        <span></span>
+      {% endif %}
+      <button type="submit" class="btn accent">Сохранить</button>
+    </div>
+  </form>
+</div>

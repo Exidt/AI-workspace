@@ -1,0 +1,43 @@
+{% import "icons.html" as ico %}
+<div class="overlay">
+  <a class="overlay-bg" href="/chats/{{ chat.id|q }}"></a>
+  <div class="dialog" role="dialog" aria-modal="true">
+    <div class="dialog-head">
+      <div class="dialog-title">
+        {% if report.mode == 'hallucination' %}
+          <span class="danger-ico">{{ ico.alert_triangle(18) }}</span>
+        {% else %}
+          <span class="warn-ico">{{ ico.file_warning(18) }}</span>
+        {% endif %}
+        <div>
+          <h2>{% if report.mode == 'hallucination' %}Репорт галлюцинации{% else %}Проблема в вопросе{% endif %}</h2>
+          <p>Заметка проверяющего уже готова. Свой комментарий можно добавить ниже.</p>
+        </div>
+      </div>
+      {% include "home_link.html" %}
+      <a class="icon-btn" href="/chats/{{ chat.id|q }}" title="Закрыть">{{ ico.x(16) }}</a>
+    </div>
+    <form method="post" action="/chats/{{ chat.id|q }}/reports/{{ report.target|q }}">
+      <input type="hidden" name="mode" value="{{ report.mode }}">
+      <input type="hidden" name="checker_note" value="{{ report.checker_note }}">
+      <input type="hidden" name="issue_kind" value="{{ report.issue_kind }}">
+      <div class="dialog-body">
+        {% if report.checker_note %}
+          <span class="field-label">Заметка ИИ · только чтение</span>
+          <div class="readonly-note">{{ report.checker_note }}</div>
+        {% endif %}
+        <label>
+          <span class="field-label">Заметка оператора</span>
+          <textarea name="draft" rows="4" placeholder="{% if report.mode == 'hallucination' %}Например: модель ссылается на несуществующий эксперимент…{% else %}Например: вопрос смешивает два тезиса и подталкивает к сверхобобщению…{% endif %}">{{ report.draft }}</textarea>
+        </label>
+        <p class="empty-note">Ctrl + Enter — сохранить · Esc — закрыть</p>
+      </div>
+      <div class="dialog-foot">
+        <button type="submit" name="clear" value="1" class="btn ghost">Ложное срабатывание</button>
+        <button type="submit" class="btn {% if report.mode == 'hallucination' %}danger{% else %}warn{% endif %}">
+          {% if report.mode == 'hallucination' %}Отметить как галлюцинацию{% else %}Отметить вопрос{% endif %}
+        </button>
+      </div>
+    </form>
+  </div>
+</div>

@@ -1,0 +1,65 @@
+{% import "icons.html" as ico %}
+<aside class="log-panel">
+  <div class="log-head">
+    <div class="log-title">
+      {{ ico.scroll_text(16) }}
+      <h2>Лог ветки</h2>
+      <span>{{ active_log.branchName if active_log else '' }}</span>
+    </div>
+    {% include "home_link.html" %}
+    <a class="icon-btn" href="/chats/{{ chat.id|q }}" title="Закрыть лог ветки">{{ ico.x(16) }}</a>
+  </div>
+  <div class="log-nav">
+    <span class="log-stats" title="Проверено = подтверждённые + ложные. Знаменатель — все отметки, которые нужно было разобрать">
+      {% set checked = log_confirmed|length + log_false|length %}
+      {% set total = log_possible|length + checked %}
+      {% if total %}
+        <i class="checked">Проверено {{ checked }}/{{ total }}</i>
+      {% endif %}
+      <i class="danger">На проверку · {{ log_possible|length }}</i>
+      <i class="ok">Подтв. · {{ log_confirmed|length }}</i>
+      <i class="muted">Ложные · {{ log_false|length }}</i>
+    </span>
+    <a class="icon-btn" href="#log-prev" title="Предыдущая запись с галлюцинацией / на проверку">{{ ico.chevron_left(16) }}</a>
+    <a class="icon-btn" href="#log-next" title="Следующая запись с галлюцинацией / на проверку">{{ ico.chevron_right(16) }}</a>
+  </div>
+  {% if log_attention %}
+    <div class="log-pills">
+      {% for entry in log_attention %}
+        {% set is_possible = entry.markTargetId in (log_possible|map(attribute='markTargetId')|list) %}
+        <a class="pill {% if is_possible %}warn{% else %}bad{% endif %}" href="#log-{{ entry.id }}" title="{% if is_possible %}Возможная — нужна проверка{% else %}Подтверждённая галлюцинация{% endif %}">#{{ loop.index }}</a>
+      {% endfor %}
+    </div>
+  {% endif %}
+  <div class="log-list">
+    {% if active_log %}
+    {% for entry in active_log.entries %}
+      {% set mark = (chat.marks or {}).get(entry.markTargetId, {}) %}
+      {% set kind = mark.hallucination or '' %}
+      <a id="log-{{ entry.id }}" class="log-card {{ kind }}" href="/chats/{{ chat.id|q }}#m-{{ entry.messageId|q }}" title="Перейти к этому месту в чате">
+        <div class="log-card-top">
+          <div>
+            <div class="log-card-title">
+              {% if entry.kind == 'user' %}{{ ico.file_text(11) }}{% else %}<i class="provider">{{ provider_label(model_map.get(entry.modelId).provider if model_map.get(entry.modelId) else none)[:1] }}</i>{% endif %}
+              <span>{{ entry.title }}</span>
+            </div>
+            <div class="log-card-meta">
+              <span>{{ entry.timestamp|stamp }}</span>
+              {% if kind == 'false' %}<i class="tag false">ложная</i>{% endif %}
+              {% if kind == 'hallucination' %}<i class="tag hall">подтверждена</i>{% endif %}
+              {% if kind == 'possible' %}<i class="tag poss">на проверку</i>{% endif %}
+            </div>
+          </div>
+          <span class="brain {{ kind }}">{{ ico.brain(12, 1.75) }}</span>
+        </div>
+        <p>{{ entry.content }}</p>
+      </a>
+    {% else %}
+      <p class="empty-note" style="text-align:center;padding:24px 0">Лог пуст</p>
+    {% endfor %}
+    {% endif %}
+  </div>
+  {% if logs|length > 1 %}
+    <div class="log-foot">Веток в логе: {{ logs|length }} (активна: {{ active_log.branchName if active_log else '' }})</div>
+  {% endif %}
+</aside>

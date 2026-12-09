@@ -1,0 +1,55 @@
+{% import "icons.html" as ico %}
+<div class="overlay">
+  <a class="overlay-bg" href="/chats/{{ chat.id|q }}"></a>
+  <form class="dialog wide" method="post" action="/conferences/{{ settings.id|q }}">
+    <div class="dialog-head">
+      <h2>Настройки конференции</h2>
+      {% include "home_link.html" %}
+      <a class="icon-btn" href="/chats/{{ chat.id|q }}">{{ ico.x(16) }}</a>
+    </div>
+    <div class="dialog-body">
+      <label><span class="field-label">Название</span><input name="name" value="{{ settings.name }}" required></label>
+      <label><span class="field-label">Описание</span><input name="description" value="{{ settings.description or '' }}"></label>
+      <section>
+        <div class="section-head">
+          <h3>Модели конференции</h3>
+          <a href="/chats/{{ chat.id|q }}?edit_model=new">+ новая модель</a>
+        </div>
+        <div class="model-grid">
+          {% for model in models %}
+            <label class="model-card {% if model.id in settings.modelIds %}on{% endif %}">
+              <input type="checkbox" name="model_ids" value="{{ model.id }}" {% if model.id in settings.modelIds %}checked{% endif %}>
+              <i class="provider">{{ provider_label(model.provider)[:1] }}</i>
+              <span>
+                <strong>{{ model.name }}</strong>
+                <em>{{ provider_label(model.provider) }} · {{ model.model }} · {% if model.role == 'judge' %}судья{% else %}учёный{% endif %}</em>
+              </span>
+            </label>
+          {% endfor %}
+        </div>
+      </section>
+      <section>
+        <h3 class="with-icon">{{ ico.sliders_horizontal(12) }} Веса метрик <span>(заглушка)</span></h3>
+        <div class="weights">
+          {% for key, label in [('accuracy','Точность'), ('coherence','Связность'), ('novelty','Новизна'), ('conciseness','Краткость')] %}
+            <label>
+              <span>{{ label }}</span>
+              <input type="range" name="{{ key }}" min="0" max="1" step="0.05" value="{{ settings.metricWeights[key] }}">
+              <em>{{ '%.2f'|format(settings.metricWeights[key]) }}</em>
+            </label>
+          {% endfor %}
+        </div>
+      </section>
+      <section>
+        <h3 class="with-icon">{{ ico.key_round(12) }} API-ключи <span>(заглушка, на диск не пишутся)</span></h3>
+        {% for provider in ['openai', 'anthropic', 'google', 'qwen', 'deepseek'] %}
+          <label class="key-row"><span>{{ provider_label(provider) }}</span><input type="password" name="key_{{ provider }}" value="" autocomplete="off" placeholder="ключ"></label>
+        {% endfor %}
+      </section>
+    </div>
+    <div class="dialog-foot">
+      <a class="btn ghost" href="/chats/{{ chat.id|q }}">Отмена</a>
+      <button type="submit" class="btn accent">Сохранить</button>
+    </div>
+  </form>
+</div>

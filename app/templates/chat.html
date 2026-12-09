@@ -1,0 +1,424 @@
+{% extends "base.html" %}
+{% import "icons.html" as ico %}
+{% block title %}{% if chat %}{{ chat.title }} · {% endif %}AI Conference{% endblock %}
+{% block content %}
+{% macro bubble(message, owner) %}
+  {% set mark = (owner.marks or {}).get(message.id, {}) if owner else {} %}
+  {% set ns = namespace(note='', kind='', target=message.id, rank=0) %}
+  {% if owner %}
+    {% for key, item in (owner.marks or {}).items() %}
+      {% if key == message.id or key.startswith(message.id ~ '::') %}
+        {% set kind = item.hallucination or '' %}
+        {% set body = ((item.report or {}).get('checkerNote') or (item.report or {}).get('body') or '') %}
+        {% set rank = 3 if kind == 'hallucination' else (2 if kind == 'possible' else (1 if kind == 'false' else 0)) %}
+        {% if body and rank > ns.rank %}
+          {% set ns.note = body %}
+          {% set ns.kind = kind %}
+          {% set ns.target = key %}
+          {% set ns.rank = rank %}
+        {% endif %}
+      {% endif %}
+    {% endfor %}
+  {% endif %}
+  <article id="m-{{ message.id }}" data-message-id="{{ message.id }}" class="msg {{ message.role }} {% if focus_message_id == message.id %}focus{% endif %}">
+    {% if message.role == 'user' %}
+      <div class="msg-user-col">
+        <time class="time right">{{ message.timestamp|stamp }}</time>
+        {% if message.citation %}
+          <a class="cite" href="#m-{{ message.citation.messageId }}">{{ ico.quote(12) }} {{ message.citation.text }}</a>
+        {% endif %}
+        {% if owner and (owner.questionIssues or {}).get(message.id) %}
+          {% set issue = owner.questionIssues[message.id] %}
+          {% if issue.flagged %}
+            <a class="report warn" href="/chats/{{ owner.id|q }}?report=question&target={{ message.id|q }}">
+              {% if issue.status == 'confirmed' %}Вопрос подтверждён{% else %}Вопрос на проверке{% endif %}
+              {% if issue.note %} — {{ issue.note[:80] }}{% endif %}
+            </a>
+          {% endif %}
+        {% endif %}
+        <div class="user-bubble body">{{ message.content }}</div>
+      </div>
+    {% else %}
+      <time class="time">{{ message.timestamp|stamp }}</time>
+      {% if message.conferenceReasoning or message.reasoning %}
+        <button type="button" class="reason-btn" data-reasoning-toggle title="Открыть ход мыслей: рассуждения двух учёных и судьи перед итогом">
+          {{ ico.lightbulb(16, 1.5) }}
+          <span>Завершено размышление</span>
+          <span data-chevron>{{ ico.chevron_right(14) }}</span>
+        </button>
+        <div class="reason-panel" hidden>
+          {% if message.conferenceReasoning %}
+            {% for entry in message.conferenceReasoning %}
+              {% set model = model_map.get(entry.modelId) if model_map else none %}
+              <div>
+                <div class="reason-who">
+                  <i class="provider" title="{{ model.provider if model else 'custom' }}">{{ provider_label(model.provider if model else none)[:1] }}</i>
+                  <span>{{ provider_label(model.provider if model else none) }}</span>
+                  <span>·</span>
+                  <span>{{ model.name if model else (entry.label or 'Модель') }}</span>
+                  <span>·</span>
+                  <span>{% if entry.modelRole == 'judge' %}судья{% else %}учёный{% endif %}</span>
+                </div>
+                <p>{{ entry.text }}</p>
+              </div>
+            {% endfor %}
+          {% elif message.reasoning %}
+            <p>{{ message.reasoning }}</p>
+          {% endif %}
+        </div>
+      {% endif %}
+      {% if message.citation %}
+        <a class="cite" href="#m-{{ message.citation.messageId }}">{{ ico.quote(12) }} {{ message.citation.text }}</a>
+      {% endif %}
+      <div class="assistant-body body">{{ message.content }}{% if message.delta is defined and message.delta is not none and message.delta is not string %} <span class="mini-tag">Δ {{ message.delta }}</span>{% endif %}</div>
+      {% if ns.note and owner %}
+        <a class="report {{ ns.kind }}" href="/chats/{{ owner.id|q }}?report=hallucination&target={{ ns.target|q }}">
+          {% if ns.kind == 'possible' %}На проверку: {% elif ns.kind == 'false' %}Ложная: {% else %}Репорт: {% endif %}{{ ns.note|replace('\n', ' ') }}
+        </a>
+      {% endif %}
+      {% if owner and not owner.deletedAt %}
+        <div class="msg-actions">
+          <div class="mark-row">
+            <a class="brain {{ ns.kind if ns.kind in ['possible', 'hallucination', 'false'] else '' }}" href="/chats/{{ owner.id|q }}?report=hallucination&target={{ ns.target|q }}" title="Открыть репорт о галлюцинации">{{ ico.brain(14, 1.75) }}</a>
+            <form class="quality" method="post" action="/chats/{{ owner.id|q }}/marks/{{ message.id|q }}">
+              <input type="hidden" name="hallucination" value="{{ mark.hallucination or 'unmarked' }}">
+              <span>Кач.</span>
+              <input type="range" name="quality" min="0" max="100" value="{{ mark.quality if mark.quality is not none else 50 }}" onchange="this.form.requestSubmit()" title="Качество / удовлетворённость">
+              <span>{{ mark.quality if mark.quality is not none else '—' }}</span>
+            </form>
+          </div>
+          <div class="hover-icons">
+            <button type="button" data-copy title="Скопировать текст ответа">{{ ico.copy(14) }}</button>
+            <button type="button" data-quote title="Цитировать — вставить в поле ввода">{{ ico.quote(14) }}</button>
+            <form method="post" action="/chats/{{ owner.id|q }}/messages/{{ message.id|q }}/regenerate">
+              <button type="submit" title="Перегенерировать ответ (мок)">{{ ico.refresh_cw(14) }}</button>
+            </form>
+          </div>
+        </div>
+      {% endif %}
+    {% endif %}
+  </article>
+{% endmacro %}
+
+{% if folder_title %}
+  <section class="folder-page">
+    <header class="folder-head">
+      {% include "home_link.html" %}
+      {% if folder_kind == 'hall' %}<span class="danger-ico">{{ ico.library(16) }}</span>
+      {% elif folder_kind == 'bug' %}<span class="danger-ico">{{ ico.bug(16) }}</span>
+      {% else %}<span class="warn-ico">{{ ico.pen_line(16) }}</span>{% endif %}
+      <h2>{{ folder_title }}</h2>
+      <span class="badge {% if folder_kind == 'prompt' %}warn{% else %}danger{% endif %}">
+        {% if folder_kind == 'hall' %}{{ hall_groups|length }}{% elif folder_kind == 'bug' %}{{ derived.bug.falseAlarms|length + derived.bug.byAi|length + derived.bug.byOperator|length }}{% else %}{{ derived.prompt.falseAlarms|length + derived.prompt.byAi|length + derived.prompt.byOperator|length }}{% endif %}
+      </span>
+    </header>
+    {% if folder_kind == 'hall' %}
+      <p class="empty-note">Ссылка открывает чат целиком. Счётчик — до первой галлюцинации.</p>
+      {% for chat_id, items in hall_groups %}
+        <a class="link-row" href="/chats/{{ chat_id|q }}#m-{{ items[0].messageId|q }}">
+          <span class="title">{{ items[0].chatTitle }}</span>
+          <span class="meta">{{ items[0].timeLabel }} · {{ items|length }}</span>
+        </a>
+      {% else %}<p class="empty-note">Пусто</p>{% endfor %}
+    {% else %}
+      {% set pack = derived.bug if folder_kind == 'bug' else derived.prompt %}
+      {% for title, key, tone in [('Ложные срабатывания', 'falseAlarms', 'blue'), ('Галлюцинации ИИ' if folder_kind == 'bug' else 'Вопросы ИИ', 'byAi', 'gold'), ('Галлюцинации оператора' if folder_kind == 'bug' else 'Вопросы оператора', 'byOperator', 'red'), ('Общие галлюцинации' if folder_kind == 'bug' else 'Общие вопросы', 'allHallucinations', '')] %}
+        <button type="button" class="sub-btn {{ tone }}" data-toggle="page-{{ key }}"><span data-chevron>{{ ico.chevron_right(12) }}</span><span>{{ title }}</span><em>{{ pack[key]|length }}</em></button>
+        <div id="page-{{ key }}">
+          {% for link in pack[key] %}
+            <a class="bug-row" href="/chats/{{ link.chatId|q }}#m-{{ link.messageId|q }}" title="{{ link.chatTitle }}&#10;{{ link.timeLabel }}&#10;{{ link.excerpt }}">
+              <span class="title">{{ link.chatTitle }}</span>
+              <span class="when">{{ link.timeLabel }}</span>
+              <span class="excerpt">{% if link.kind == 'possible' %}на проверку · {% elif link.kind == 'hallucination' %}подтверждена · {% endif %}{{ link.excerpt }}</span>
+            </a>
+          {% else %}<p class="empty-note">Пусто</p>{% endfor %}
+        </div>
+      {% endfor %}
+    {% endif %}
+  </section>
+{% elif trash_page %}
+  <section class="folder-page">
+    <header class="folder-head">{% include "home_link.html" %}{{ ico.trash_2(16) }}<h2>Корзина</h2><span class="badge">{{ trash_rows|length }}</span></header>
+    <p class="empty-note">Корзина открыта слева — восстановите чат или выберите другой раздел. Хранение 30 дней.</p>
+    <form method="post" action="/trash/purge"><button class="btn ghost" type="submit">Очистить старше 30 суток</button></form>
+    {% for row in trash_rows %}
+      <div class="chat-row">
+        <a href="/chats/{{ row.chat.id|q }}">{{ ico.message_square(12) }}<span>{{ row.chat.title }}</span><em class="count">ещё {{ row.days }} дн.</em></a>
+        <form method="post" action="/chats/{{ row.chat.id|q }}/restore">
+          <button class="icon-btn" type="submit" title="Восстановить чат из корзины">{{ ico.rotate_ccw(14) }}</button>
+        </form>
+      </div>
+    {% else %}<p class="empty-note">Пусто. Хранение 30 дней.</p>{% endfor %}
+  </section>
+{% elif home %}
+<section class="work">
+  <div class="work-main">
+    <header class="chat-head">
+      <div class="head-row">
+        <div class="head-title">
+          <h2>AI Conference</h2>
+          <p>Мультиагентные дебаты</p>
+        </div>
+        <div class="tools">{% include "home_link.html" %}</div>
+      </div>
+    </header>
+    <div class="home-stage">
+      <form class="dialog home-card" method="post" action="/chats">
+        <div class="dialog-head">
+          <h2>Новый чат</h2>
+        </div>
+        <div class="dialog-body">
+          <p class="empty-note">Создайте чат в конференции или оставьте его в «Несортированные».</p>
+          <label>
+            <span class="field-label">Конференция</span>
+            <select name="conference_id">
+              <option value="">Несортированные</option>
+              {% for group in groups %}
+                <option value="{{ group.conference.id }}">{{ group.conference.name }}</option>
+              {% endfor %}
+            </select>
+          </label>
+        </div>
+        <div class="dialog-foot">
+          <button type="submit" class="btn accent">Создать чат</button>
+        </div>
+      </form>
+    </div>
+  </div>
+</section>
+{% elif missing %}
+  <section class="folder-page"><p class="empty-note">Выберите чат или создайте новый</p></section>
+{% elif chat %}
+<div class="work">
+<div class="work-main">
+  <header class="chat-head">
+    <div class="head-row">
+      <div class="head-title">
+        <h2>{{ chat.title }}</h2>
+        <p>
+          {% if chat.viewMode == 'compact' %}Компактный · синтез судьи{% else %}Расширенный · учёные / судьи{% endif %}
+          {% if chat.isForked %} · форк{% endif %}
+          {% if chat.attachments %} · вложений: {{ chat.attachments|length }}{% endif %}
+        </p>
+      </div>
+      <div class="tools">
+        {% include "home_link.html" %}
+        <a class="icon-btn tool" href="/chats/{{ chat.id|q }}/log" title="Открыть лог ветки — полный контекст ИИ₁ → ИИ₂ → судья и галлюцинации">{{ ico.scroll_text(16) }}</a>
+        <button type="button" class="icon-btn tool" data-models-trigger title="Модели конференции — выбрать или скорректировать состав для чата">{{ ico.bot(16) }}</button>
+        <a class="icon-btn tool" href="/chats/{{ chat.id|q }}?compare=1" title="Сравнить ответы агентов в этом чате и их отметки галлюцинаций">{{ ico.scale(16) }}</a>
+        <a class="icon-btn tool" href="/benchmark" title="Бенчмарк: прогнать выбранные модели по заданиям и найти оптимальный вариант">{{ ico.flask_conical(16) }}</a>
+        <i class="sep"></i>
+        <form class="tool-form" method="post" action="/chats/{{ chat.id|q }}/checks/questions">
+          <button class="icon-btn tool" type="submit" title="{% if question_count %}Проблемных вопросов: {{ question_count }}. Повторный запуск проверит только новые.{% else %}Фоновая проверка — только ещё не проверенные вопросы{% endif %}">{{ ico.file_warning(16) }}</button>
+          {% if question_count %}<span class="dot-badge warn">{{ question_count }}</span>{% endif %}
+        </form>
+        <form class="tool-form" method="post" action="/chats/{{ chat.id|q }}/checks/hallucinations">
+          <button class="icon-btn tool" type="submit" title="Решённые (зелёные): {{ hall_counts.confirmed }}, на проверку (красные): {{ hall_counts.possible }}. Автопроверка ставит только «возможные».">{{ ico.alert_triangle(16) }}</button>
+          {% if hall_counts.possible %}<span class="dot-badge danger">{{ hall_counts.possible }}</span>{% endif %}
+          {% if hall_counts.confirmed %}<span class="dot-badge ok">{{ hall_counts.confirmed }}</span>{% endif %}
+        </form>
+        <i class="sep"></i>
+        <form class="tool-form" method="post" action="/chats/{{ chat.id|q }}/view">
+          <button class="icon-btn tool {% if chat.viewMode != 'expanded' %}on{% endif %}" name="mode" value="compact" type="submit" title="Кратко — в чате только вердикт судьи, рассуждения спрятаны">{{ ico.layout_list(16) }}</button>
+        </form>
+        <form class="tool-form" method="post" action="/chats/{{ chat.id|q }}/view">
+          <button class="icon-btn tool {% if chat.viewMode == 'expanded' %}on{% endif %}" name="mode" value="expanded" type="submit" title="Подробно — учёные слева, судьи справа, видно расхождение Δ">{{ ico.columns_2(16) }}</button>
+        </form>
+        <i class="sep"></i>
+        {% if chat.isForked %}
+          <form class="tool-form" method="post" action="/chats/{{ chat.id|q }}/unfork">
+            <button class="icon-btn tool on" type="submit" title="Свернуть развилку — останется только активная ветка, вторая удалится">{{ ico.git_fork(16) }}</button>
+          </form>
+        {% else %}
+          <form class="tool-form" method="post" action="/chats/{{ chat.id|q }}/fork">
+            <button class="icon-btn tool" type="submit" title="Развилка — разделить чат на две независимые линии с этой точки">{{ ico.git_fork(16) }}</button>
+          </form>
+        {% endif %}
+        <i class="sep"></i>
+        <button type="button" class="icon-btn tool" data-calendar-trigger title="Календарь вопросов">{{ ico.calendar_range(16) }}</button>
+        <div class="tool-form">
+          <button type="button" class="icon-btn tool on" data-disk-trigger title="База на диске E: записать или восстановить чаты">{{ ico.hard_drive(16) }}</button>
+          <div class="pop" id="disk-pop" hidden>
+            <p>{% if db_ok %}Папка: AI DATA BASE{% else %}Диск E не подключён{% endif %}</p>
+            <form method="post" action="/workspace/reload">
+              <button type="submit">Восстановить из базы</button>
+            </form>
+          </div>
+        </div>
+      </div>
+    </div>
+    <label class="chat-search">
+      {{ ico.search(14) }}
+      <input id="chat-search" type="search" placeholder="Поиск по этому чату…" autocomplete="off">
+    </label>
+    {% if hall_counts.confirmed or hall_counts.possible or hall_counts.false or question_count %}
+      <div class="chips">
+        <span class="dim">Найдено:</span>
+        {% if question_count %}<span class="chip warn">Вопросы · {{ question_count }}</span>{% endif %}
+        {% if hall_counts.possible %}<span class="chip bad">На проверку · {{ hall_counts.possible }}</span>{% endif %}
+        {% if hall_counts.confirmed %}<span class="chip ok">Решённые · {{ hall_counts.confirmed }}</span>{% endif %}
+        {% if hall_counts.false %}<span class="chip false">Ложные · {{ hall_counts.false }}</span>{% endif %}
+      </div>
+    {% endif %}
+    {% if jobs.questions and jobs.questions.chatId == chat.id and jobs.questions.message %}
+      <p class="until">Вопросы: {{ jobs.questions.message }}</p>
+    {% endif %}
+    {% if jobs.hallucinations and jobs.hallucinations.chatId == chat.id and jobs.hallucinations.message %}
+      <p class="until">Галлюцинации: {{ jobs.hallucinations.message }}</p>
+    {% endif %}
+    {% if until.found %}
+      <p class="until">До первой галлюцинации: {{ question_label(until.questions) }} включительно · ≈{{ until.tokens }} токенов до неё · галлюцинаций {{ until.hallucinations }}</p>
+    {% endif %}
+  </header>
+
+  <div id="models-pop" class="overlay" hidden>
+    <div class="overlay-bg" data-close-models></div>
+    <div class="dialog">
+      <div class="dialog-head">
+        <div class="dialog-title">
+          <span class="muted-ico">{{ ico.bot(16) }}</span>
+          <h2>Модели конференции</h2>
+        </div>
+        <div style="display:flex;gap:4px">
+          {% include "home_link.html" %}
+          <a class="icon-btn" href="/chats/{{ chat.id|q }}?edit_model=new">{{ ico.plus(14) }} Добавить</a>
+          <button type="button" class="icon-btn" data-close-models>{{ ico.x(16) }}</button>
+        </div>
+      </div>
+      <p class="empty-note" style="padding:8px 16px">Нажмите карточку, чтобы включить или выключить модель в текущем чате. Можно скорректировать состав перед следующим вопросом.</p>
+      <div class="dialog-body">
+        {% for model in models %}
+          <div class="model-card {% if model.id in chat.modelIds %}on{% endif %}">
+            <form method="post" action="/chats/{{ chat.id|q }}/models/{{ model.id|q }}" style="display:contents">
+              <button type="submit" class="model-card" style="border:0;background:transparent;padding:0;text-align:left">
+                <i class="provider">{{ provider_label(model.provider)[:1] }}</i>
+                <span>
+                  <strong>{{ model.name }}{% if model.isCrossProvider %} <i class="mini-tag">cross</i>{% endif %}</strong>
+                  <em>{{ provider_label(model.provider) }} · {{ model.model }} · {% if model.role == 'judge' %}судья{% else %}учёный{% endif %}</em>
+                  {% if model.systemPrompt %}<em>{{ model.systemPrompt }}</em>{% endif %}
+                </span>
+              </button>
+            </form>
+            <a class="icon-btn" href="/chats/{{ chat.id|q }}?edit_model={{ model.id|q }}" title="Редактировать">{{ ico.pencil(14) }}</a>
+          </div>
+        {% endfor %}
+      </div>
+    </div>
+  </div>
+
+  <div id="calendar-pop" class="cal-pop" hidden>
+    <div class="cal-title">Вопросы оператора</div>
+    <div class="cal-grid">
+      {% for week in calendar_weeks or [] %}
+        <div class="cal-col">
+          {% for day in week %}
+            <button type="button" class="cal-cell" data-day="{{ day.key }}" title="{{ day.label }} — {{ day.count }}" style="background:{{ day.color }}"></button>
+          {% endfor %}
+        </div>
+      {% endfor %}
+    </div>
+    <div class="cal-months">
+      {% for label in calendar_labels or [] %}
+        <span style="left:{{ label.index * 14 }}px">{{ label.name }}</span>
+      {% endfor %}
+    </div>
+    <div class="cal-legend"><i style="background:#ebedf0"></i>0 <i style="background:#eab308"></i>4 <i style="background:#22c55e"></i>10+</div>
+    <div id="cal-day" hidden></div>
+  </div>
+  <script type="application/json" id="cal-data">{{ calendar_days|tojson }}</script>
+
+    {% if chat.attachments %}
+      <div class="attach-row">
+        {% for file in chat.attachments %}
+          <span class="attach" title="{{ file.mimeType }} · {{ file.sizeLabel }}">{{ ico.paperclip(12) }} {{ file.name }}</span>
+        {% endfor %}
+      </div>
+    {% endif %}
+
+  <div class="feed-wrap">
+    <div class="feed" id="feed">
+      <div class="feed-stack">
+        {% if forked %}
+          <div class="fork-view">
+            <div class="fork-tabs">
+              {{ ico.git_branch(14) }}
+              {% for column in columns %}
+                <form method="post" action="/chats/{{ chat.id|q }}/fork/active">
+                  <input type="hidden" name="fork_id" value="{{ column.fork.id }}">
+                  <button type="submit" class="{% if column.active %}on{% endif %}">{{ column.fork.name }}</button>
+                </form>
+              {% endfor %}
+              <span>Параллельный просмотр</span>
+            </div>
+            <div class="fork-cols">
+              {% for column in columns %}
+                <div class="{% if column.active %}on{% endif %}">
+                  <div class="fork-col-title">{{ column.fork.name }}{% if column.active %} · активна{% endif %}</div>
+                  <div class="fork-scroll">
+                    {% for message in column.messages %}{{ bubble(message, chat) }}{% else %}<p class="empty-note">Нет сообщений</p>{% endfor %}
+                  </div>
+                </div>
+              {% endfor %}
+            </div>
+          </div>
+        {% elif chat.viewMode == 'expanded' %}
+          {% for round in rounds %}
+            <div>
+              {% if round.user %}{{ bubble(round.user, chat) }}{% endif %}
+              <div class="split">
+                <div><div class="empty-note">Учёные</div>{% for message in round.scientists %}{{ bubble(message, chat) }}{% endfor %}</div>
+                <div><div class="empty-note">Судьи</div>{% for message in round.judges %}{{ bubble(message, chat) }}{% endfor %}</div>
+              </div>
+            </div>
+          {% endfor %}
+        {% else %}
+          {% for message in messages %}{{ bubble(message, chat) }}{% else %}
+            <p class="empty-note" style="text-align:center;padding:48px 0">Начните дискуссию — напишите первый вопрос</p>
+          {% endfor %}
+        {% endif %}
+      </div>
+    </div>
+    {% if not forked and messages|length > 1 %}
+      <nav class="ruler" aria-label="Быстрый переход по сообщениям">
+        <div>
+          {% for message in messages %}
+            <a class="tick" href="#m-{{ message.id }}" title="{% if message.role == 'user' %}Вопрос{% else %}Ответ{% endif %}: {{ message.content[:72] }}"><i></i></a>
+          {% endfor %}
+        </div>
+      </nav>
+    {% endif %}
+  </div>
+
+  {% if not chat.deletedAt %}
+    <div class="composer-bar">
+      <div id="cite-menu" class="cite-menu" hidden>
+        <button type="button" id="cite-button">Ответить на выделенное</button>
+      </div>
+      <div id="cite-preview" class="cite-preview" hidden>
+        {{ ico.quote(14) }}
+        <p></p>
+        <button type="button" id="cite-clear" title="Убрать цитату">{{ ico.x(14) }}</button>
+      </div>
+      <form class="composer" method="post" action="/chats/{{ chat.id|q }}/messages" id="composer-form">
+        <input type="hidden" name="citation_message_id" id="citation_message_id">
+        <input type="hidden" name="citation_text" id="citation_text">
+        <input type="hidden" name="start_offset" id="start_offset">
+        <input type="hidden" name="end_offset" id="end_offset">
+        <textarea id="composer" name="content" rows="1" placeholder="Сообщение конференции… (Enter — отправить)"></textarea>
+        <button class="send" type="submit" title="Отправить">{{ ico.send(16) }}</button>
+      </form>
+    </div>
+  {% else %}
+    <div class="composer-bar">
+      <form method="post" action="/chats/{{ chat.id|q }}/restore"><button class="icon-btn tool on" type="submit">Восстановить</button></form>
+    </div>
+  {% endif %}
+</div>
+{% if log_page %}{% include "log_panel.html" %}{% endif %}
+</div>
+{% if settings %}{% include "settings.html" %}{% endif %}
+{% if editing %}{% include "models.html" %}{% endif %}
+{% if report %}{% include "report.html" %}{% endif %}
+{% if compare_open %}{% include "compare.html" %}{% endif %}
+{% endif %}
+{% endblock %}
