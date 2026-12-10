@@ -1,11 +1,11 @@
 {% import "icons.html" as ico %}
 <div class="overlay">
-  <a class="overlay-bg" href="/chats/{{ chat.id|q }}"></a>
+  <a class="overlay-bg" href="{{ back_path }}"></a>
   <form class="dialog wide" method="post" action="/conferences/{{ settings.id|q }}">
     <div class="dialog-head">
       <h2>Настройки конференции</h2>
       {% include "home_link.html" %}
-      <a class="icon-btn" href="/chats/{{ chat.id|q }}">{{ ico.x(16) }}</a>
+      <a class="icon-btn" href="{{ back_path }}">{{ ico.x(16) }}</a>
     </div>
     <div class="dialog-body">
       <label><span class="field-label">Название</span><input name="name" value="{{ settings.name }}" required></label>
@@ -13,7 +13,7 @@
       <section>
         <div class="section-head">
           <h3>Модели конференции</h3>
-          <a href="/chats/{{ chat.id|q }}?edit_model=new">+ новая модель</a>
+          <a href="{{ back_path }}?edit_model=new">+ новая модель</a>
         </div>
         <div class="model-grid">
           {% for model in models %}
@@ -48,7 +48,7 @@
       </section>
     </div>
     <div class="dialog-foot">
-      <a class="btn ghost" href="/chats/{{ chat.id|q }}">Отмена</a>
+      <a class="btn ghost" href="{{ back_path }}">Отмена</a>
       <button type="submit" class="btn accent">Сохранить</button>
     </div>
   </form>

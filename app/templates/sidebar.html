@@ -134,9 +134,7 @@
             <input type="hidden" name="conference_id" value="{{ group.conference.id }}">
             <button class="hover-act" type="submit" title="Новый чат в этой конференции">{{ ico.plus(14) }}</button>
           </form>
-          {% if group.chats %}
-            <a class="hover-act" href="/chats/{{ group.chats[0].id|q }}?settings={{ group.conference.id|q }}" title="Настройки конференции: имя, модели, метрики, API-ключи">{{ ico.settings(14) }}</a>
-          {% endif %}
+          <a class="hover-act" href="{% if group.chats %}/chats/{{ group.chats[0].id|q }}?settings={{ group.conference.id|q }}{% else %}/?settings={{ group.conference.id|q }}{% endif %}" title="Настройки конференции: имя, модели, метрики, API-ключи">{{ ico.settings(14) }}</a>
         </div>
         <div id="conf-{{ group.conference.id }}" class="conf-chats" hidden>
           {% for item in group.chats %}
@@ -171,7 +169,7 @@
     </div>
     <div id="unsorted-chats" class="conf-chats" {% if not (active_chat_id and unsorted|selectattr('id', 'equalto', active_chat_id)|list) %}hidden{% endif %}>
       {% for item in unsorted %}
-        <div class="chat-row {% if item.id == active_chat_id %}on{% endif %}">
+        <div class="chat-row {% if item.id == active_chat_id %}on{% endif %}" draggable="true" data-chat-id="{{ item.id }}">
           <a href="/chats/{{ item.id|q }}">{{ ico.message_square(12) }}<span>{{ item.title }}</span></a>
           <form method="post" action="/chats/{{ item.id|q }}/trash">
             <button class="hover-act danger" type="submit" title="Удалить чат в корзину (можно восстановить 30 дней)">{{ ico.trash_2(12) }}</button>

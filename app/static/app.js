@@ -195,6 +195,21 @@ document.querySelectorAll("[data-drop]").forEach((target) => {
   });
 });
 
+document.querySelectorAll("[data-log-nav]").forEach((button) => {
+  button.addEventListener("click", () => {
+    const cards = [...document.querySelectorAll(".log-card.possible, .log-card.hallucination")];
+    if (!cards.length) return;
+    const current = cards.findIndex((card) => card.classList.contains("log-current"));
+    const step = button.getAttribute("data-log-nav") === "prev" ? -1 : 1;
+    let next = 0;
+    if (current < 0) next = step > 0 ? 0 : cards.length - 1;
+    else next = (current + step + cards.length) % cards.length;
+    cards.forEach((card) => card.classList.remove("log-current"));
+    cards[next].classList.add("log-current");
+    cards[next].scrollIntoView({ block: "center" });
+  });
+});
+
 const openSection = document.body.dataset.open;
 if (openSection) {
   setOpen(openSection, true);

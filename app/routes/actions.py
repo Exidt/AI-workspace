@@ -18,6 +18,13 @@ def _goto(path: str) -> RedirectResponse:
     return RedirectResponse(path, status_code=303)
 
 
+def _safe_next(raw: str, default: str) -> str:
+    path = (raw or "").strip()
+    if not path.startswith("/") or path.startswith("//") or "\\" in path or "\n" in path:
+        return default
+    return path
+
+
 def _chat_path(chat_id: str) -> str:
     return f"/chats/{quote(chat_id, safe='')}"
 
@@ -435,38 +442,83 @@ async def check_hallucinations(chat_id: str):
     return _goto(f"{_chat_path(chat_id)}/log")
 
 
+async def _next_from_form(request: Request, default: str = "/") -> str:
+    content_type = request.headers.get("content-type", "")
+    if "form" not in content_type:
+        return default
+    form = await request.form()
+    return _safe_next(str(form.get("next") or ""), default)
+
+
 @router.post("/workspace/reload")
-async def reload_workspace():
+async def reload_workspace(request: Request):
+    target = await _next_from_form(request)
     with workspace.lock:
-        seeded = workspace.reload_from_disk()
-        if seeded:
-            error = _write_or_notice()
-            if error:
-                workspace.notice = error
-        else:
-            workspace.notice = "База прочитана с диска"
+        workspace.reload_from_disk()
+        workspace.notice = "База прочитана с диска"
+    return _goto(target)
+
+
+@router.post("/workspace/save")
+async def save_workspace(request: Request):
+    target = await _next_from_form(request)
+    with workspace.lock:
+        error = _write_or_notice()
+        workspace.notice = error or "База записана"
+    return _goto(target)
+
+
+@router.post("/workspace/sample")
+async def load_sample():
+    with workspace.lock:
+        if not workspace.load_sample():
+            workspace.notice = "Пример не загружен: в базе уже есть свои данные"
+            return _goto("/")
+        error = _write_or_notice()
+        if error:
+            workspace.reload_from_disk()
+            workspace.notice = error
+            return _goto("/")
+        workspace.notice = "Загружен пример. Это не ваши чаты и не ваша статистика."
     return _goto("/")
 
 
 @router.post("/benchmark")
 async def update_benchmark(request: Request):
     form = await request.form()
+    chosen = str(form.get("set") or "standard")
+    if chosen not in ("standard", "question", "hallucination", "custom"):
+        chosen = "standard"
     with workspace.lock:
+        counts = {}
         for model in workspace.models:
             raw = form.get(f"count_{model.get('id')}")
             if raw is not None:
-                workspace.benchmark_counts[model.get("id")] = str(raw).strip() or "1"
+                counts[model.get("id")] = str(raw).strip() or "1"
         title = str(form.get("task_title") or "").strip()
+        label = str(form.get("task_label") or "").strip()
         prompt = str(form.get("task_prompt") or "").strip()
-        if title and prompt:
-            workspace.custom_tasks.append(
-                {
-                    "id": uid("task"),
-                    "topic": str(form.get("task_topic") or "custom"),
-                    "topicLabel": str(form.get("task_label") or "Своя тема"),
-                    "title": title,
-                    "prompt": prompt,
-                }
-            )
-    target = "/benchmark?set=custom" if title and prompt else "/benchmark"
-    return _goto(target)
+        if not title:
+            title = label or (prompt[:80] if prompt else "")
+        task = None
+        notice = None
+        if form.get("add_task") and not prompt:
+            notice = "Нужен текст задания"
+        elif title and prompt:
+            task = {
+                "id": uid("task"),
+                "topic": str(form.get("task_topic") or "custom"),
+                "topicLabel": label or "Своя тема",
+                "title": title,
+                "prompt": prompt,
+            }
+            chosen = "custom"
+        stored = workspace.save_benchmark(counts, task)
+        notice = notice or stored
+        if workspace.conferences:
+            error = _write_or_notice()
+            if error:
+                notice = error
+        if notice:
+            workspace.notice = notice
+    return _goto(f"/benchmark?set={chosen}")

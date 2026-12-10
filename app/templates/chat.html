@@ -11,7 +11,7 @@
         {% set kind = item.hallucination or '' %}
         {% set body = ((item.report or {}).get('checkerNote') or (item.report or {}).get('body') or '') %}
         {% set rank = 3 if kind == 'hallucination' else (2 if kind == 'possible' else (1 if kind == 'false' else 0)) %}
-        {% if body and rank > ns.rank %}
+        {% if rank > ns.rank %}
           {% set ns.note = body %}
           {% set ns.kind = kind %}
           {% set ns.target = key %}
@@ -183,7 +183,15 @@
           <button type="submit" class="btn accent">Создать чат</button>
         </div>
       </form>
+      <form class="dialog home-card" method="post" action="/workspace/sample">
+        <div class="dialog-body">
+          <p class="empty-note">Пример — учебные чаты. Это не ваши переписки и не ваша статистика. Кнопка срабатывает только на пустой базе.</p>
+          <button type="submit" class="btn ghost">Загрузить пример</button>
+        </div>
+      </form>
     </div>
+    {% if settings %}{% include "settings.html" %}{% endif %}
+    {% if editing %}{% include "models.html" %}{% endif %}
   </div>
 </section>
 {% elif missing %}
@@ -237,10 +245,15 @@
         <i class="sep"></i>
         <button type="button" class="icon-btn tool" data-calendar-trigger title="Календарь вопросов">{{ ico.calendar_range(16) }}</button>
         <div class="tool-form">
-          <button type="button" class="icon-btn tool on" data-disk-trigger title="База на диске E: записать или восстановить чаты">{{ ico.hard_drive(16) }}</button>
+          <button type="button" class="icon-btn tool on" data-disk-trigger title="База на диске: записать или восстановить чаты">{{ ico.hard_drive(16) }}</button>
           <div class="pop" id="disk-pop" hidden>
-            <p>{% if db_ok %}Папка: AI DATA BASE{% else %}Диск E не подключён{% endif %}</p>
+            <p>{% if db_ok %}Папка базы подключена{% else %}Диск E не подключён{% endif %}</p>
+            <form method="post" action="/workspace/save">
+              <input type="hidden" name="next" value="/chats/{{ chat.id|q }}">
+              <button type="submit">Записать на диск</button>
+            </form>
             <form method="post" action="/workspace/reload">
+              <input type="hidden" name="next" value="/chats/{{ chat.id|q }}">
               <button type="submit">Восстановить из базы</button>
             </form>
           </div>
