@@ -27,7 +27,7 @@
               <span><strong>{{ hit.title }}</strong>{% if hit.subtitle %}<span>{{ hit.subtitle }}</span>{% endif %}</span>
             </a>
           {% elif hit.kind == 'conference' %}
-            <a class="hit" href="/?q={{ hit.title|q }}">{{ ico.folder(12) }}<span><strong>{{ hit.title }}</strong></span></a>
+            <a class="hit" href="/{{ hit.id|q }}">{{ ico.folder(12) }}<span><strong>{{ hit.title }}</strong></span></a>
           {% endif %}
         {% endfor %}
       </div>
@@ -36,12 +36,14 @@
 
   <div class="side-scroll">
     <div>
-      <button type="button" class="row-btn" data-toggle="sec-hall">
-        <span data-chevron>{{ ico.chevron_right(14) }}</span>
-        <span class="danger-ico">{{ ico.library(16) }}</span>
-        <span class="label">База галлюцинаций</span>
+      <div class="row-btn">
+        <button type="button" class="row-chev" data-toggle="sec-hall" title="Развернуть или свернуть"><span data-chevron>{{ ico.chevron_right(14) }}</span></button>
+        <a class="row-main" href="/folders/hallucinations" title="Открыть все чаты раздела">
+          <span class="danger-ico">{{ ico.library(16) }}</span>
+          <span class="label">База галлюцинаций</span>
+        </a>
         <span class="badge danger">{{ hall_groups|length }}</span>
-      </button>
+      </div>
       <div id="sec-hall" class="nest" hidden>
         <p class="empty-note">Ссылка открывает чат целиком. Счётчик — до первой галлюцинации.</p>
         {% if not hall_groups %}<p class="empty-note">Пусто</p>{% endif %}
@@ -58,12 +60,14 @@
     </div>
 
     <div>
-      <button type="button" class="row-btn" data-toggle="sec-bug">
-        <span data-chevron>{{ ico.chevron_right(14) }}</span>
-        <span class="danger-ico">{{ ico.bug(16) }}</span>
-        <span class="label">Bug fix</span>
+      <div class="row-btn">
+        <button type="button" class="row-chev" data-toggle="sec-bug" title="Развернуть или свернуть"><span data-chevron>{{ ico.chevron_right(14) }}</span></button>
+        <a class="row-main" href="/folders/bugfix" title="Открыть все чаты раздела">
+          <span class="danger-ico">{{ ico.bug(16) }}</span>
+          <span class="label">Bug fix</span>
+        </a>
         <span class="badge danger">{{ derived.bug.falseAlarms|length + derived.bug.byAi|length + derived.bug.byOperator|length }}</span>
-      </button>
+      </div>
       <div id="sec-bug" class="nest" hidden>
         {% for title, key, tone in [('Ложные срабатывания', 'falseAlarms', 'blue'), ('Галлюцинации ИИ', 'byAi', 'gold'), ('Галлюцинации оператора', 'byOperator', 'red'), ('Общие галлюцинации', 'allHallucinations', '')] %}
           <button type="button" class="sub-btn {{ tone }}" data-toggle="bug-{{ key }}">
@@ -86,12 +90,14 @@
     </div>
 
     <div>
-      <button type="button" class="row-btn" data-toggle="sec-prompt">
-        <span data-chevron>{{ ico.chevron_right(14) }}</span>
-        <span class="warn-ico">{{ ico.pen_line(16) }}</span>
-        <span class="label">Prompt engineering</span>
+      <div class="row-btn">
+        <button type="button" class="row-chev" data-toggle="sec-prompt" title="Развернуть или свернуть"><span data-chevron>{{ ico.chevron_right(14) }}</span></button>
+        <a class="row-main" href="/folders/prompts" title="Открыть все чаты раздела">
+          <span class="warn-ico">{{ ico.pen_line(16) }}</span>
+          <span class="label">Prompt engineering</span>
+        </a>
         <span class="badge warn">{{ derived.prompt.falseAlarms|length + derived.prompt.byAi|length + derived.prompt.byOperator|length }}</span>
-      </button>
+      </div>
       <div id="sec-prompt" class="nest" hidden>
         {% for title, key, tone in [('Ложные срабатывания', 'falseAlarms', 'blue'), ('Вопросы ИИ', 'byAi', 'gold'), ('Вопросы оператора', 'byOperator', 'red'), ('Общие вопросы', 'allHallucinations', '')] %}
           <button type="button" class="sub-btn {{ tone }}" data-toggle="prompt-{{ key }}">
@@ -118,48 +124,52 @@
       {% for item in group.chats %}{% if item.id == active_chat_id %}{% set ns.active = true %}{% endif %}{% endfor %}
       <div class="conf {% if ns.active %}is-active{% endif %}" data-drop="{{ group.conference.id }}">
         <div class="conf-row">
-          <button type="button" class="icon-btn" data-toggle="conf-{{ group.conference.id }}" title="Развернуть список чатов">
-            <span data-chevron>{{ ico.chevron_right(14) }}</span>
+          <button type="button" class="icon-btn" data-toggle="conf-{{ group.conference.id }}" title="Развернуть или свернуть список чатов">
+            <span data-chevron>{% if ns.active %}{{ ico.chevron_down(14) }}{% else %}{{ ico.chevron_right(14) }}{% endif %}</span>
           </button>
-          {% if group.chats %}
-            <a class="conf-name" href="/chats/{{ group.chats[0].id|q }}" title="Открыть конференцию">
-              {{ ico.folder(16) }}
-              <span>{{ group.conference.name }}</span>
-              <em>{{ group.chats|length }}</em>
-            </a>
-          {% else %}
-            <span class="conf-name">{{ ico.folder(16) }}<span>{{ group.conference.name }}</span><em>0</em></span>
-          {% endif %}
+          <a class="conf-name" href="/{{ group.conference.name|q }}" title="Открыть все чаты конференции">
+            {{ ico.folder(16) }}
+            <span>{{ group.conference.name }}</span>
+            <em>{{ group.chats|length }}</em>
+          </a>
           <form method="post" action="/chats">
             <input type="hidden" name="conference_id" value="{{ group.conference.id }}">
             <button class="hover-act" type="submit" title="Новый чат в этой конференции">{{ ico.plus(14) }}</button>
           </form>
-          {% if group.chats %}
-            <a class="hover-act" href="/chats/{{ group.chats[0].id|q }}?settings={{ group.conference.id|q }}" title="Настройки конференции: имя, модели, метрики, API-ключи">{{ ico.settings(14) }}</a>
-          {% endif %}
+          <a class="hover-act" href="{% if group.chats %}/chats/{{ group.chats[0].id|q }}?settings={{ group.conference.id|q }}{% else %}/?settings={{ group.conference.id|q }}{% endif %}" title="Настройки конференции: имя, модели, метрики, API-ключи">{{ ico.settings(14) }}</a>
         </div>
-        <div id="conf-{{ group.conference.id }}" class="conf-chats" hidden>
-          {% for item in group.chats %}
-            <div class="chat-row {% if item.id == active_chat_id %}on{% endif %}" draggable="true" data-chat-id="{{ item.id }}">
-              <a href="/chats/{{ item.id|q }}">
-                {{ ico.message_square(12) }}
-                <span>{{ item.title }}</span>
-                {% if item.isForked %}<i class="mini-tag" title="Чат разделён на две линии (развилка)">fork</i>{% endif %}
-                {% if item.viewMode == 'expanded' %}<i class="mini-tag" title="Подробный вид: учёные и судьи рядом">exp</i>{% endif %}
-              </a>
-              <form method="post" action="/chats/{{ item.id|q }}/trash">
-                <button class="hover-act danger" type="submit" title="Удалить чат в корзину (можно восстановить 30 дней)">{{ ico.trash_2(12) }}</button>
-              </form>
+        <div id="conf-{{ group.conference.id }}" class="conf-chats" {% if not ns.active %}hidden{% endif %}>
+          {% if group.chats %}
+            <div class="cap" data-cap>
+              <div class="cap-body" data-cap-body>
+                {% for item in group.chats %}
+                  <div class="chat-row {% if item.id == active_chat_id %}on{% endif %}" draggable="true" data-chat-id="{{ item.id }}">
+                    <a draggable="false" href="/chats/{{ item.id|q }}">
+                      {{ ico.message_square(12) }}
+                      <span>{{ item.title }}</span>
+                      {% if item.isForked %}<i class="mini-tag" title="Чат разделён на две линии (развилка)">fork</i>{% endif %}
+                      {% if item.viewMode == 'expanded' %}<i class="mini-tag" title="Подробный вид: учёные и судьи рядом">exp</i>{% endif %}
+                    </a>
+                    <form method="post" action="/chats/{{ item.id|q }}/trash">
+                      <button class="hover-act danger" type="submit" title="Удалить чат в корзину (можно восстановить 30 дней)">{{ ico.trash_2(12) }}</button>
+                    </form>
+                  </div>
+                {% endfor %}
+              </div>
+              <div class="cap-foot" data-cap-foot hidden>
+                <button type="button" class="cap-more" data-cap-more title="Показать следующие">{{ ico.chevron_down(14) }}</button>
+                <button type="button" class="cap-all" data-cap-all>Показать все</button>
+              </div>
             </div>
           {% else %}
             <p class="empty-note">Нет чатов</p>
-          {% endfor %}
+          {% endif %}
         </div>
       </div>
     {% endfor %}
 
     <div class="unsorted {% if active_chat_id and unsorted|selectattr('id', 'equalto', active_chat_id)|list %}on{% endif %}" data-drop="">
-      <a href="{% if unsorted %}/chats/{{ unsorted[0].id|q }}{% else %}/{% endif %}">
+      <a href="/folders/unsorted" title="Открыть все несортированные чаты">
         {{ ico.inbox(16) }}
         <span>Несортированные</span>
         <em class="count">{{ unsorted|length }}</em>
@@ -171,8 +181,8 @@
     </div>
     <div id="unsorted-chats" class="conf-chats" {% if not (active_chat_id and unsorted|selectattr('id', 'equalto', active_chat_id)|list) %}hidden{% endif %}>
       {% for item in unsorted %}
-        <div class="chat-row {% if item.id == active_chat_id %}on{% endif %}">
-          <a href="/chats/{{ item.id|q }}">{{ ico.message_square(12) }}<span>{{ item.title }}</span></a>
+        <div class="chat-row {% if item.id == active_chat_id %}on{% endif %}" draggable="true" data-chat-id="{{ item.id }}">
+          <a draggable="false" href="/chats/{{ item.id|q }}">{{ ico.message_square(12) }}<span>{{ item.title }}</span></a>
           <form method="post" action="/chats/{{ item.id|q }}/trash">
             <button class="hover-act danger" type="submit" title="Удалить чат в корзину (можно восстановить 30 дней)">{{ ico.trash_2(12) }}</button>
           </form>

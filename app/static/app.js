@@ -19,12 +19,91 @@ function setOpen(id, open) {
   if (!panel || !button) return;
   panel.hidden = !open;
   button.setAttribute("aria-expanded", open ? "true" : "false");
+  if (open) panel.querySelectorAll("[data-cap]").forEach(ensureCap);
   const slot = button.querySelector("[data-chevron]");
   if (!slot) return;
   slot.innerHTML = open
     ? `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>`
     : `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>`;
 }
+
+const CAP_ROWS = 7;
+
+function capUpdate(wrap) {
+  const body = wrap.querySelector("[data-cap-body]");
+  const foot = wrap.querySelector("[data-cap-foot]");
+  if (!body || !foot) return;
+  const items = Array.from(body.children).filter((node) => node.nodeType === 1);
+  if (items.length <= CAP_ROWS) {
+    body.style.maxHeight = "";
+    body.dataset.capH = "";
+    body.classList.remove("is-all");
+    foot.hidden = true;
+    return;
+  }
+  const first = items[0].getBoundingClientRect();
+  const last = items[CAP_ROWS - 1].getBoundingClientRect();
+  const height = Math.ceil(last.bottom - first.top);
+  body.dataset.capH = String(height);
+  body.style.maxHeight = `${height}px`;
+  foot.hidden = false;
+  capSync(wrap);
+}
+
+function capSync(wrap) {
+  const body = wrap.querySelector("[data-cap-body]");
+  const foot = wrap.querySelector("[data-cap-foot]");
+  const more = wrap.querySelector("[data-cap-more]");
+  const all = wrap.querySelector("[data-cap-all]");
+  if (!body || !more) return;
+  const expanded = body.classList.contains("is-all");
+  const overflows = body.scrollHeight > body.clientHeight + 2;
+  const atEnd = body.scrollTop + body.clientHeight >= body.scrollHeight - 2;
+  more.hidden = !overflows || atEnd;
+  if (all) {
+    all.hidden = !overflows && !expanded;
+    all.textContent = expanded ? "Свернуть" : "Показать все";
+  }
+  if (foot) foot.hidden = more.hidden && (!all || all.hidden);
+}
+
+function capInit(wrap) {
+  const body = wrap.querySelector("[data-cap-body]");
+  if (!body) return;
+  capUpdate(wrap);
+  body.addEventListener("scroll", () => capSync(wrap), { passive: true });
+  wrap.querySelector("[data-cap-more]")?.addEventListener("click", () => {
+    body.scrollBy({ top: body.clientHeight, behavior: "smooth" });
+  });
+  wrap.querySelector("[data-cap-all]")?.addEventListener("click", () => {
+    const expanded = body.classList.toggle("is-all");
+    if (expanded) {
+      body.scrollTop = 0;
+    } else {
+      body.style.maxHeight = body.dataset.capH ? `${body.dataset.capH}px` : "";
+    }
+    capSync(wrap);
+  });
+}
+
+function ensureCap(wrap) {
+  const body = wrap.querySelector("[data-cap-body]");
+  if (!body || !body.offsetParent) return;
+  if (!wrap.dataset.capReady) {
+    wrap.dataset.capReady = "1";
+    capInit(wrap);
+  } else {
+    capUpdate(wrap);
+  }
+}
+
+document.querySelectorAll("[data-cap]").forEach(ensureCap);
+window.addEventListener("resize", () => {
+  document.querySelectorAll("[data-cap]").forEach((wrap) => {
+    const body = wrap.querySelector("[data-cap-body]");
+    if (body && body.offsetParent) capUpdate(wrap);
+  });
+});
 
 document.querySelectorAll("[data-toggle]").forEach((button) => {
   button.addEventListener("click", () => {
@@ -168,7 +247,11 @@ chatSearch?.addEventListener("input", () => {
 
 document.querySelectorAll(".chat-row[draggable]").forEach((row) => {
   row.addEventListener("dragstart", (event) => {
-    event.dataTransfer?.setData("text/chat-id", row.getAttribute("data-chat-id") || "");
+    if (!event.dataTransfer) return;
+    const id = row.getAttribute("data-chat-id") || "";
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData("text/plain", id);
+    event.dataTransfer.setData("text/chat-id", id);
   });
 });
 
@@ -181,7 +264,8 @@ document.querySelectorAll("[data-drop]").forEach((target) => {
   target.addEventListener("drop", (event) => {
     event.preventDefault();
     target.classList.remove("drag-over");
-    const id = event.dataTransfer?.getData("text/chat-id");
+    const transfer = event.dataTransfer;
+    const id = transfer?.getData("text/chat-id") || transfer?.getData("text/plain");
     if (!id) return;
     const form = document.createElement("form");
     form.method = "post";
@@ -195,6 +279,21 @@ document.querySelectorAll("[data-drop]").forEach((target) => {
   });
 });
 
+document.querySelectorAll("[data-log-nav]").forEach((button) => {
+  button.addEventListener("click", () => {
+    const cards = [...document.querySelectorAll(".log-card.possible, .log-card.hallucination")];
+    if (!cards.length) return;
+    const current = cards.findIndex((card) => card.classList.contains("log-current"));
+    const step = button.getAttribute("data-log-nav") === "prev" ? -1 : 1;
+    let next = 0;
+    if (current < 0) next = step > 0 ? 0 : cards.length - 1;
+    else next = (current + step + cards.length) % cards.length;
+    cards.forEach((card) => card.classList.remove("log-current"));
+    cards[next].classList.add("log-current");
+    cards[next].scrollIntoView({ block: "center" });
+  });
+});
+
 const openSection = document.body.dataset.open;
 if (openSection) {
   setOpen(openSection, true);
@@ -202,6 +301,19 @@ if (openSection) {
     setOpen(button.getAttribute("data-toggle"), true);
   });
 }
+
+document.addEventListener("keydown", (event) => {
+  const dialog = document.querySelector(".overlay .dialog[role='dialog']");
+  if (!dialog) return;
+  if (event.key === "Escape") {
+    const close = dialog.querySelector("a.icon-btn[href]");
+    if (close) window.location.assign(close.href);
+  }
+  if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+    event.preventDefault();
+    dialog.querySelector("form")?.requestSubmit();
+  }
+});
 
 const calData = document.getElementById("cal-data");
 const calDays = calData ? JSON.parse(calData.textContent || "{}") : {};

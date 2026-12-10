@@ -583,6 +583,7 @@ def mock_chats(moment: int) -> list[Json]:
                 {"id": "msg-u2-2", "role": "assistant", "content": "«Судья синтезирует расходящиеся ответы учёных.»", "modelId": "m-gpt4o", "modelRole": "scientist", "timestamp": now - int(0.1 * day) + 5000},
             ],
         },
+        *_variety_chats(now),
         _prompt_chat(now),
         {
             "id": "chat-trash-1",
@@ -598,6 +599,280 @@ def mock_chats(moment: int) -> list[Json]:
             ],
         },
     ]
+
+
+_VARIETY_PROFILES = {
+    "conf-physics": {
+        "scientists": ["m-gpt4o", "m-claude-sci"],
+        "judge": "m-qwen-judge",
+        "subjects": [
+            "квантовую запутанность",
+            "неравенство Белла",
+            "тёмную материю",
+            "стрелу времени",
+            "энтропию чёрных дыр",
+            "принцип неопределённости",
+            "гравитационные волны",
+            "дуальность волна-частица",
+            "скорость света",
+            "интерпретацию квантовой механики",
+        ],
+    },
+    "conf-health": {
+        "scientists": ["m-gemini-sci", "m-claude-sci"],
+        "judge": "m-deepseek-judge",
+        "subjects": [
+            "интервальное голодание",
+            "сон и кофеин",
+            "метаанализ TRE",
+            "влияние сахара",
+            "пользу прогулок",
+            "витамин D",
+            "средиземноморскую диету",
+            "силу доказательств",
+            "циркадные ритмы",
+            "спорт и память",
+        ],
+    },
+    "conf-work": {
+        "scientists": ["m-claude-work", "m-gpt4o"],
+        "judge": "m-gpt-judge",
+        "subjects": [
+            "глубокую работу",
+            "фидбек 1:1",
+            "выбор стека",
+            "приоритизацию задач",
+            "выгорание",
+            "асинхронную работу",
+            "ревью кода",
+            "планирование спринта",
+            "найм джуна",
+            "ретроспективу",
+        ],
+    },
+}
+
+# Типы тестовых чатов: у каждого — свой набор ошибок и проблемных вопросов.
+_VARIETY_LAYOUT = (
+    {"suffix": "clean-19", "title": "Чистый разбор · 19 сообщений", "turns": 9, "trailing": True, "bugs": 0, "issues": 0},
+    {"suffix": "many-bugs", "title": "Много ошибок", "turns": 8, "bugs": 7, "issues": 6},
+    {"suffix": "few-bugs", "title": "Единичная ошибка", "turns": 5, "bugs": 1, "issues": 0},
+    {"suffix": "mixed", "title": "Смешанный разбор", "turns": 6, "bugs": 3, "issues": 3},
+    {"suffix": "short", "title": "Короткий чистый", "turns": 1, "bugs": 0, "issues": 0},
+)
+
+# Полный охват меток: подтверждено/на проверке/ложное × ИИ/оператор.
+_BUG_CYCLE = (
+    {"hallucination": "hallucination", "flaggedBy": "auto"},
+    {"hallucination": "possible", "flaggedBy": "auto"},
+    {"hallucination": "hallucination", "flaggedBy": "operator"},
+    {"hallucination": "possible", "flaggedBy": "operator"},
+    {"hallucination": "false", "flaggedBy": "auto"},
+    {"hallucination": "false", "flaggedBy": "operator"},
+)
+
+# Полный охват типов вопросов: ambiguous/provocative/underspecified/loaded/other.
+_ISSUE_CYCLE = (
+    {"status": "possible", "flaggedBy": "auto", "kind": "loaded"},
+    {"status": "confirmed", "flaggedBy": "auto", "kind": "provocative"},
+    {"status": "confirmed", "flaggedBy": "operator", "kind": "ambiguous"},
+    {"status": "possible", "flaggedBy": "auto", "kind": "underspecified"},
+    {"status": "false", "flaggedBy": "auto", "kind": "other"},
+    {"status": "possible", "flaggedBy": "operator", "kind": "provocative"},
+)
+
+
+def _variety_question(subject: str, index: int) -> str:
+    templates = (
+        f"Разбери {subject} и отдели факт от интерпретации.",
+        f"Что говорит практика про {subject}?",
+        f"Собери ключевые тезисы по {subject} без воды.",
+        f"Какие ограничения есть у вывода про {subject}?",
+        f"Дай краткий обзор {subject}.",
+        f"Где в {subject} доказательство, а где догадка?",
+        f"Какие данные подтверждают вывод про {subject}?",
+        f"Что здесь можно утверждать уверенно, а что — нет? Тема: {subject}.",
+    )
+    return templates[index % len(templates)]
+
+
+def _variety_scientist(subject: str, index: int, slot: int) -> str:
+    head = (
+        f"Смотрю {subject} со стороны данных: отделяю измеряемое от интерпретации."
+        if slot == 0
+        else f"Держу альтернативы по {subject} и отмечаю, где доказательств не хватает."
+    )
+    tail = (
+        "Ограничение модели держу явным.",
+        "Не расширяю вывод дальше источника.",
+        "Указываю неопределённость.",
+        "Проверяю границы применимости.",
+    )[index % 4]
+    return f"{head} {tail}"
+
+
+def _variety_judge_reason(subject: str, index: int) -> str:
+    return f"Свожу позиции двух учёных по {subject} и фиксирую, где вывод шире данных."
+
+
+def _variety_answer(subject: str, index: int) -> str:
+    return (
+        f"Итог по {subject}: что установлено, что обсуждается, а что пока открыто. "
+        f"Расхождение между учёными держу явным и не смешиваю факт с интерпретацией."
+    )
+
+
+def _choose_positions(random, total: int, count: int) -> list[int]:
+    if count <= 0 or total <= 0:
+        return []
+    if count >= total:
+        return list(range(total))
+    chosen: set[int] = set()
+    guard = 0
+    while len(chosen) < count and guard < total * 10:
+        chosen.add(math.floor(random() * total))
+        guard += 1
+    fallback = 0
+    while len(chosen) < count:
+        chosen.add(fallback)
+        fallback += 1
+    return sorted(chosen)
+
+
+def _variety_messages(chat_id, subjects, scientists, judge, turns, trailing, start_ts, step):
+    messages: list[Json] = []
+    assistant_targets: list[list[str]] = []
+    ts = start_ts
+    for index in range(turns):
+        subject = subjects[index % len(subjects)]
+        messages.append(
+            {
+                "id": f"{chat_id}-q{index + 1}",
+                "role": "user",
+                "content": _variety_question(subject, index),
+                "timestamp": ts,
+            }
+        )
+        ts += step
+        answer_id = f"{chat_id}-a{index + 1}"
+        messages.append(
+            {
+                "id": answer_id,
+                "role": "assistant",
+                "modelId": judge,
+                "modelRole": "judge",
+                "content": _variety_answer(subject, index),
+                "timestamp": ts,
+                "conferenceReasoning": [
+                    {"modelId": scientists[0], "modelRole": "scientist", "text": _variety_scientist(subject, index, 0)},
+                    {"modelId": scientists[1], "modelRole": "scientist", "text": _variety_scientist(subject, index, 1)},
+                    {"modelId": judge, "modelRole": "judge", "text": _variety_judge_reason(subject, index)},
+                ],
+            }
+        )
+        ts += step
+        assistant_targets.append([f"{answer_id}::r0", f"{answer_id}::r1", answer_id])
+    if trailing:
+        subject = subjects[turns % len(subjects)]
+        messages.append(
+            {
+                "id": f"{chat_id}-q{turns + 1}",
+                "role": "user",
+                "content": _variety_question(subject, turns),
+                "timestamp": ts,
+            }
+        )
+    return messages, assistant_targets
+
+
+def _variety_marks(assistant_targets: list[list[str]], bugs: int, random, moment: int) -> Json:
+    flat = [target for group in assistant_targets for target in group]
+    bug_positions = set(_choose_positions(random, len(flat), bugs))
+    marks: Json = {}
+    bug_index = 0
+    for index, target in enumerate(flat):
+        if index in bug_positions:
+            style = _BUG_CYCLE[bug_index % len(_BUG_CYCLE)]
+            bug_index += 1
+            mark: Json = {
+                "hallucination": style["hallucination"],
+                "quality": 20 + (index * 7) % 40,
+                "flaggedBy": style["flaggedBy"],
+            }
+            if style["hallucination"] in ("possible", "hallucination"):
+                if style["flaggedBy"] == "operator":
+                    mark["report"] = {"body": "Отмечено оператором вручную.", "updatedAt": moment}
+                else:
+                    block = "Ход мыслей учёного" if "::r" in target else "Ответ судьи"
+                    mark["report"] = {
+                        "body": "",
+                        "checkerNote": stock_hallucination_note(block, "Формулировка подана категоричнее, чем позволяют данные."),
+                        "author": CHECKER_NAME,
+                        "updatedAt": moment,
+                    }
+            marks[target] = mark
+        elif random() < 0.7:
+            marks[target] = {"hallucination": "ok", "quality": 80 + math.floor(random() * 18)}
+        else:
+            marks[target] = {"hallucination": "unmarked", "quality": None}
+    return marks
+
+
+def _variety_issues(messages: list[Json], turns: int, count: int, random, moment: int) -> Json:
+    user_messages = [message for message in messages if message.get("role") == "user"][:turns]
+    positions = _choose_positions(random, len(user_messages), count)
+    issues: Json = {}
+    for order, position in enumerate(positions):
+        spec = _ISSUE_CYCLE[order % len(_ISSUE_CYCLE)]
+        message = user_messages[position]
+        issue: Json = {
+            "flagged": spec["status"] != "false",
+            "status": spec["status"],
+            "flaggedBy": spec["flaggedBy"],
+            "kind": spec["kind"],
+            "note": "",
+            "updatedAt": moment,
+        }
+        if spec["flaggedBy"] == "operator":
+            issue["note"] = "Сам пометил: формулировка мешает точному ответу."
+        else:
+            issue["checkerNote"] = stock_question_note(spec["kind"], message.get("content") or "")
+            issue["author"] = CHECKER_NAME
+        issues[message["id"]] = issue
+    return issues
+
+
+def _variety_chats(moment: int) -> list[Json]:
+    """Тестовые чаты в папках Физика/Здоровье/Работа: чистые, с малым и большим числом ошибок."""
+    hour = 60 * 60 * 1000
+    step = 90 * 1000
+    chats: list[Json] = []
+    for conf_index, (conference_id, profile) in enumerate(_VARIETY_PROFILES.items()):
+        scientists = profile["scientists"]
+        judge = profile["judge"]
+        subjects = profile["subjects"]
+        for slot, layout in enumerate(_VARIETY_LAYOUT):
+            random = _rng(20261210 + conf_index * 97 + slot * 13)
+            chat_id = f"chat-{conference_id.split('-', 1)[1]}-{layout['suffix']}"
+            start_ts = moment - (2 + conf_index * 5 + slot) * hour
+            messages, assistant_targets = _variety_messages(
+                chat_id, subjects, scientists, judge, layout["turns"], layout.get("trailing", False), start_ts, step
+            )
+            chats.append(
+                {
+                    "id": chat_id,
+                    "title": layout["title"],
+                    "conferenceId": conference_id,
+                    "viewMode": "compact",
+                    "modelIds": [*scientists, judge],
+                    "createdAt": start_ts,
+                    "updatedAt": messages[-1]["timestamp"] if messages else start_ts,
+                    "marks": _variety_marks(assistant_targets, layout["bugs"], random, start_ts),
+                    "questionIssues": _variety_issues(messages, layout["turns"], layout["issues"], random, start_ts),
+                    "messages": messages,
+                }
+            )
+    return chats
 
 
 def _prompt_chat(now: int) -> Json:
@@ -707,6 +982,39 @@ def _normalize(chat: Json, attachments: list[Json]) -> Json:
     item["attachments"] = [dict(row) for row in attachments if row.get("chatId") == item.get("id")]
     item["backgroundChecked"] = {"questions": checked_q, "hallucinations": checked_h}
     return item
+
+
+_SAMPLE_CHAT_IDS = {
+    "chat-physics-1",
+    "chat-physics-2",
+    "chat-physics-3",
+    "chat-health-1",
+    "chat-health-2",
+    "chat-work-1",
+    "chat-work-2",
+    "chat-work-3",
+    "chat-unsorted-1",
+    "chat-unsorted-2",
+    "chat-trash-1",
+    "chat-prompt-test",
+}
+
+
+_VARIETY_CHAT_IDS = {
+    f"chat-{conference_id.split('-', 1)[1]}-{layout['suffix']}"
+    for conference_id in _VARIETY_PROFILES
+    for layout in _VARIETY_LAYOUT
+}
+
+
+def is_sample_chat(chat: Json) -> bool:
+    """True for build_seed rows. They are not the operator's own marks."""
+    chat_id = str(chat.get("id") or "")
+    if chat_id.startswith("chat-bench-"):
+        return True
+    if chat.get("conferenceId") == "conf-bench":
+        return True
+    return chat_id in _SAMPLE_CHAT_IDS or chat_id in _VARIETY_CHAT_IDS
 
 
 def build_seed(moment: int | None = None) -> Json:

@@ -11,11 +11,14 @@ from urllib.parse import quote
 from fastapi import APIRouter, Request
 from fastapi.responses import RedirectResponse
 from fastapi.templating import Jinja2Templates
+from markupsafe import Markup
 
 from app.database import MOSCOW, database_root, stamp
-from app.folders import format_token_count, group_hallucination_chats, question_label, until_first_hallucination
+from app.folders import case_label, format_token_count, group_hallucination_chats, question_label, until_first_hallucination
+from app.mock_replies import prior_bugs_before
 from app.logs import (
     build_branch_logs,
+    count_hall_kind,
     list_false_hallucinations,
     list_hall_attention,
     list_hallucinations,
@@ -23,6 +26,7 @@ from app.logs import (
 )
 from app.models import Json, is_deleted
 from app.scores import (
+    _slots,
     collect_cases,
     combined_progression,
     expand_rows,
@@ -31,7 +35,7 @@ from app.scores import (
     rank_models,
     rank_on_cases,
 )
-from app.seed import AVAILABLE_MODELS, BENCHMARK_TASKS, MODEL_COLORS
+from app.seed import AVAILABLE_MODELS, BENCHMARK_TASKS, MODEL_COLORS, is_sample_chat
 from app.state import workspace
 
 router = APIRouter()
@@ -57,11 +61,35 @@ def days_left(deleted_at: int) -> int:
     return max(0, math.ceil((expires - datetime.now().timestamp() * 1000) / (24 * 60 * 60 * 1000)))
 
 
+def days_left_label(days: int) -> str:
+    if days <= 0:
+        return "истекает сегодня"
+    mod10 = days % 10
+    mod100 = days % 100
+    if mod10 == 1 and mod100 != 11:
+        word = "день"
+    elif 2 <= mod10 <= 4 and not 12 <= mod100 <= 14:
+        word = "дня"
+    else:
+        word = "дней"
+    return f"ещё {days} {word}"
+
+
+def _tojson(value) -> Markup:
+    """JSON для вставки в <script>/атрибут: без HTML-экранирования кавычек, но с безопасными спецсимволами."""
+    text = json.dumps(value, ensure_ascii=False)
+    text = text.replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e").replace("'", "\\u0027")
+    return Markup(text)
+
+
 templates.env.filters["q"] = _quote
-templates.env.filters["tojson"] = lambda value: json.dumps(value, ensure_ascii=False)
+templates.env.filters["tojson"] = _tojson
 templates.env.filters["stamp"] = stamp
 templates.env.globals["provider_label"] = provider_label
 templates.env.globals["question_label"] = question_label
+templates.env.globals["case_label"] = case_label
+templates.env.globals["days_left_label"] = days_left_label
+templates.env.globals["prior_bugs_before"] = prior_bugs_before
 templates.env.globals["format_token_count"] = format_token_count
 templates.env.globals["until_first"] = until_first_hallucination
 
@@ -223,19 +251,39 @@ def _chat_bundle(chat: Json) -> dict:
             continue
         label = datetime.fromtimestamp(message["timestamp"] / 1000, tz=MOSCOW).strftime("%d.%m.%Y")
         days[label] = days.get(label, 0) + 1
+    # Сквозная нумерация вопросов и ответов: #1, #2, #3… в порядке ленты.
+    numbering = {message["id"]: index for index, message in enumerate(messages, 1) if message.get("id")}
+    hall_counts = {
+        "confirmed": count_hall_kind(chat, workspace.models, "hallucination"),
+        "possible": count_hall_kind(chat, workspace.models, "possible"),
+        "false": count_hall_kind(chat, workspace.models, "false"),
+    }
+    # Ошибки нумеруются по порядку в ленте: «первая», «вторая» и т. д.
+    error_numbers: dict[str, int] = {}
+    for position, entry in enumerate(list_hall_attention(chat, workspace.models), 1):
+        target = entry.get("markTargetId")
+        if target and target not in error_numbers:
+            error_numbers[target] = position
     return {
         "chat": chat,
         "forked": forked,
         "columns": columns,
         "rounds": rounds,
         "messages": messages,
+        "numbering": numbering,
         "calendar": list(days.items()),
         "model_map": {item.get("id"): item for item in workspace.models},
         "until": until_first_hallucination(chat),
-        "hall_counts": {
-            "confirmed": len(list_hallucinations(chat, workspace.models)),
-            "possible": len(list_possible_hallucinations(chat, workspace.models)),
-            "false": len(list_false_hallucinations(chat, workspace.models)),
+        "hall_counts": hall_counts,
+        "error_numbers": error_numbers,
+        "error_total": len(error_numbers),
+        "counters": {
+            "questions": sum(1 for message in messages if message.get("role") == "user"),
+            "answers": sum(1 for message in messages if message.get("role") == "assistant"),
+            # Ошибки в ответах — зарегистрированные системой (на проверку) и оператором (подтверждённые).
+            "registered": hall_counts["confirmed"] + hall_counts["possible"],
+            "confirmed": hall_counts["confirmed"],
+            "possible": hall_counts["possible"],
         },
         "question_count": sum(1 for issue in (chat.get("questionIssues") or {}).values() if issue.get("flagged")),
     }
@@ -254,35 +302,12 @@ def render_chat(request: Request, chat_id: str, **extra):
         target = request.query_params.get("target")
         if mode in ("hallucination", "question") and target:
             report = _report_form(chat, mode, target)
-        edit_id = request.query_params.get("edit_model")
-        editing = None
-        if edit_id == "new":
-            editing = {
-                "id": "",
-                "name": "",
-                "model": "gpt-4o",
-                "provider": "openai",
-                "role": "scientist",
-                "systemPrompt": "",
-                "color": "#3b82f6",
-            }
-        elif edit_id:
-            editing = workspace.model(edit_id)
-        settings_id = request.query_params.get("settings")
-        settings = None
-        if settings_id:
-            found = workspace.conference(settings_id)
-            if found:
-                settings = {key: value for key, value in found.items() if key != "apiKeys"}
         context.update(bundle)
+        context.update(_dialog_context(request, f"/chats/{quote(chat_id, safe='')}"))
         context.update(
             {
                 "active_chat_id": chat_id,
                 "report": report,
-                "editing": editing,
-                "settings": settings,
-                "providers": AVAILABLE_MODELS,
-                "colors": MODEL_COLORS,
                 "missing": False,
                 "compare_open": request.query_params.get("compare") == "1",
             }
@@ -302,8 +327,7 @@ def render_chat(request: Request, chat_id: str, **extra):
                 }
             )
         if request.query_params.get("compare") == "1":
-            context["compare_rows"] = _compare_rows(workspace.chats, workspace.models)
-            context["live_count"] = sum(1 for item in workspace.chats if not is_deleted(item))
+            context["compare_rows"] = _compare_rows([chat], workspace.models)
         context.update(extra)
         return _respond(request, "chat.html", context)
 
@@ -334,20 +358,14 @@ def _compare_rows(chats: list[Json], models: list[Json]) -> list[Json]:
     for chat in chats:
         if is_deleted(chat):
             continue
+        marks = chat.get("marks") or {}
         for message in chat.get("messages") or []:
             if message.get("role") != "assistant":
                 continue
-            reasoning = message.get("conferenceReasoning") or []
-            slots = [
-                {"modelId": entry.get("modelId"), "markId": f"{message.get('id')}::r{index}"}
-                for index, entry in enumerate(reasoning)
-            ] or [{"modelId": message.get("modelId"), "markId": message.get("id")}]
-            if reasoning:
-                slots.append({"modelId": message.get("modelId"), "markId": message.get("id")})
-            for slot in slots:
+            for slot in _slots(message, marks):
                 row = ensure(slot.get("modelId"))
                 row["answers"] += 1
-                mark = (chat.get("marks") or {}).get(slot.get("markId")) or {}
+                mark = marks.get(slot.get("markId")) or {}
                 kind = mark.get("hallucination")
                 if kind == "possible":
                     row["possible"] += 1
@@ -400,11 +418,42 @@ def _report_form(chat: Json, mode: str, target: str) -> dict:
     }
 
 
+def _dialog_context(request: Request, back_path: str) -> dict:
+    settings = None
+    settings_id = request.query_params.get("settings")
+    if settings_id:
+        found = workspace.conference(settings_id)
+        if found:
+            settings = {key: value for key, value in found.items() if key != "apiKeys"}
+    editing = None
+    edit_id = request.query_params.get("edit_model")
+    if edit_id == "new":
+        editing = {
+            "id": "",
+            "name": "",
+            "model": "gpt-4o",
+            "provider": "openai",
+            "role": "scientist",
+            "systemPrompt": "",
+            "color": "#3b82f6",
+        }
+    elif edit_id:
+        editing = workspace.model(edit_id)
+    return {
+        "settings": settings,
+        "editing": editing,
+        "back_path": back_path,
+        "providers": AVAILABLE_MODELS,
+        "colors": MODEL_COLORS,
+    }
+
+
 @router.get("/")
 def home(request: Request, q: str = ""):
     with workspace.lock:
         context = shell_context()
         context["home"] = True
+        context.update(_dialog_context(request, "/"))
         if q.strip():
             context["search_query"] = q
             context["hits"] = workspace.search_all(q)
@@ -421,55 +470,36 @@ def chat_log(request: Request, chat_id: str):
     return render_chat(request, chat_id, log_page=True)
 
 
-def _open_in_shell(request: Request, section: str, chat_id: str | None):
-    if chat_id:
-        return render_chat(request, chat_id, open_section=section)
+def _folder_page(request: Request, title: str, kind: str, chats: list[Json] | None = None):
     with workspace.lock:
         context = shell_context()
-        context["missing"] = True
-        context["open_section"] = section
+        context["folder_title"] = title
+        context["folder_kind"] = kind
+        if chats is not None:
+            context["folder_chats"] = chats
         return _respond(request, "chat.html", context)
 
 
 @router.get("/folders/hallucinations")
 def folder_hallucinations(request: Request):
-    with workspace.lock:
-        groups = group_hallucination_chats(workspace.derived()["cases"])
-        chat_id = groups[0][0] if groups else None
-        if not chat_id:
-            first = workspace.first_live()
-            chat_id = first.get("id") if first else None
-    return _open_in_shell(request, "sec-hall", chat_id)
+    return _folder_page(request, "База галлюцинаций", "hall")
 
 
 @router.get("/folders/bugfix")
 def folder_bugfix(request: Request):
-    with workspace.lock:
-        bug = workspace.derived()["bug"]
-        chat_id = None
-        for key in ("allHallucinations", "byAi", "byOperator", "falseAlarms"):
-            if bug[key]:
-                chat_id = bug[key][0]["chatId"]
-                break
-        if not chat_id:
-            first = workspace.first_live()
-            chat_id = first.get("id") if first else None
-    return _open_in_shell(request, "sec-bug", chat_id)
+    return _folder_page(request, "Bug fix", "bug")
 
 
 @router.get("/folders/prompts")
 def folder_prompts(request: Request):
+    return _folder_page(request, "Prompt engineering", "prompt")
+
+
+@router.get("/folders/unsorted")
+def folder_unsorted(request: Request):
     with workspace.lock:
-        prompt = workspace.derived()["prompt"]
-        chat_id = None
-        for key in ("allHallucinations", "byAi", "byOperator", "falseAlarms"):
-            if prompt[key]:
-                chat_id = prompt[key][0]["chatId"]
-                break
-        if not chat_id:
-            first = workspace.first_live()
-            chat_id = first.get("id") if first else None
-    return _open_in_shell(request, "sec-prompt", chat_id)
+        chats = workspace.unsorted_chats()
+    return _folder_page(request, "Несортированные", "unsorted", chats)
 
 
 @router.get("/trash")
@@ -522,7 +552,10 @@ def _chart(points: list[Json], y_key: str, mark_optimum: bool = False) -> dict |
 def benchmark_page(request: Request):
     with workspace.lock:
         context = shell_context()
-        use_custom = request.query_params.get("set") == "custom" and bool(workspace.custom_tasks)
+        data_set = request.query_params.get("set") or "standard"
+        if data_set not in ("standard", "question", "hallucination", "custom"):
+            data_set = "standard"
+        use_custom = data_set == "custom"
         tasks = workspace.custom_tasks if use_custom else BENCHMARK_TASKS
         rows = rank_models(workspace.models, tasks)
         counts = dict(workspace.benchmark_counts)
@@ -530,7 +563,8 @@ def benchmark_page(request: Request):
         scientists = sum(1 for row in expanded if row["model"].get("role") == "scientist")
         judges = sum(1 for row in expanded if row["model"].get("role") == "judge")
         points = combined_progression(expanded, scientists, judges) if scientists >= 1 and judges >= 1 else []
-        shares = hallucination_scores(workspace.chats, workspace.models)
+        own_chats = [chat for chat in workspace.chats if not is_sample_chat(chat)]
+        shares = hallucination_scores(own_chats, workspace.models)
         share_points = [
             {
                 "label": row["model"].get("name"),
@@ -544,6 +578,7 @@ def benchmark_page(request: Request):
         context.update(
             {
                 "benchmark": True,
+                "data_set": data_set,
                 "task_list": tasks,
                 "use_custom": use_custom,
                 "custom_tasks": workspace.custom_tasks,
@@ -557,11 +592,34 @@ def benchmark_page(request: Request):
                 "ensemble_caption": "База 2 учёных + 1 судья. Подпись точки — учёные+судьи.",
                 "shares": shares,
                 "inverse": _chart(share_points, "accuracy"),
-                "question_rank": rank_on_cases(workspace.models, collect_cases(workspace.chats, "question")),
-                "hall_rank": rank_on_cases(workspace.models, collect_cases(workspace.chats, "hallucination")),
-                "question_cases": len(collect_cases(workspace.chats, "question")),
-                "hall_cases": len(collect_cases(workspace.chats, "hallucination")),
+                "question_rank": rank_on_cases(workspace.models, collect_cases(own_chats, "question")),
+                "hall_rank": rank_on_cases(workspace.models, collect_cases(own_chats, "hallucination")),
+                "question_cases": len(collect_cases(own_chats, "question")),
+                "hall_cases": len(collect_cases(own_chats, "hallucination")),
                 "providers": AVAILABLE_MODELS,
             }
         )
         return _respond(request, "benchmark.html", context)
+
+
+@router.get("/{name}")
+def folder_by_name(request: Request, name: str):
+    """Страница папки: конференцию открываем по имени или id прямо в адресе (например /Физика)."""
+    with workspace.lock:
+        target = name.strip().lower()
+        conference = next(
+            (
+                item
+                for item in workspace.conferences
+                if str(item.get("id", "")).lower() == target or str(item.get("name", "")).lower() == target
+            ),
+            None,
+        )
+        if conference is None:
+            context = shell_context()
+            context["missing"] = True
+            return _respond(request, "chat.html", context)
+        chats = workspace.conference_chats(conference.get("id"))
+        title = conference.get("name")
+    return _folder_page(request, title, "conf", chats)
+

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import random
 import re
 import threading
@@ -14,9 +15,16 @@ from app.checks import (
     stock_question_note,
 )
 from app.config import TRASH_TTL_MS
-from app.database import load_workspace, write_ai_database
+from app.database import database_root, load_workspace, write_database_json, write_exports
 from app.folders import collect_hallucination_cases, list_bugfix_folders, list_prompt_folders
-from app.mock_replies import infer_question_kind, mock_reasoning, mock_reply
+from app.mock_replies import (
+    infer_question_kind,
+    marked_bug_count,
+    mock_reasoning,
+    mock_reply,
+    SIMILAR_BUG_NOTICE,
+    similar_bug_limit_reached,
+)
 from app.models import (
     HALLUCINATION_MARKS,
     Json,
@@ -30,6 +38,10 @@ from app.models import (
 )
 
 _AUTO_BACK = re.compile(r"автопроверка|возможн", re.IGNORECASE)
+
+
+def _is_bug_kind(kind: str | None) -> bool:
+    return kind in ("hallucination", "possible")
 
 
 class Workspace:
@@ -47,14 +59,19 @@ class Workspace:
         self._derived_gen = -1
         self._derived: Json = {}
         self.ready = False
+        self._export_lock = threading.Lock()
+        self._export_pending = False
+        self._export_root: str | None = None
+        self._export_thread: threading.Thread | None = None
 
     def startup(self) -> None:
         with self.lock:
             data = load_workspace()
             self._apply_loaded(data)
             removed = self.purge_expired()
-            if data.get("seeded") or removed:
+            if removed:
                 self.write()
+                self.request_export()
             self.ready = True
 
     def _apply_loaded(self, data: Json) -> None:
@@ -63,15 +80,59 @@ class Workspace:
         self.models = data.get("models") or []
         for conference in self.conferences:
             conference["apiKeys"] = {}
-        self._ensure_counts()
+        self._pull_benchmark()
         self.generation += 1
+
+    def _pull_benchmark(self) -> None:
+        tasks: list[Json] = []
+        counts: dict[str, str] = {}
+        for conference in self.conferences:
+            stored = conference.get("customTasks")
+            if not tasks and isinstance(stored, list):
+                tasks = [dict(item) for item in stored]
+            stored_counts = conference.get("benchmarkCounts")
+            if not counts and isinstance(stored_counts, dict):
+                counts = {str(key): str(value) for key, value in stored_counts.items()}
+        self.custom_tasks = tasks
+        self.benchmark_counts = counts
+        self._ensure_counts()
 
     def _ensure_counts(self) -> None:
         for model in self.models:
             self.benchmark_counts.setdefault(model.get("id"), "1")
 
     def write(self) -> Json:
-        return write_ai_database(self.snapshot())
+        """Быстрая запись: только json/database.json. Полный экспорт — в фоне (request_export)."""
+        return write_database_json(self.snapshot())
+
+    def export(self, root: str | None = None) -> Json:
+        """Полный экспорт txt/messages — тяжёлый, вызывать в фоне, не в обработчике запроса."""
+        with self.lock:
+            snapshot = copy.deepcopy(self.snapshot())
+        return write_exports(snapshot, root)
+
+    def request_export(self) -> None:
+        """Запланировать полный экспорт в фоне. Частые правки склеиваются в один прогон."""
+        root = database_root()
+        with self._export_lock:
+            self._export_root = root
+            self._export_pending = True
+            if self._export_thread is not None and self._export_thread.is_alive():
+                return
+            self._export_thread = threading.Thread(target=self._export_loop, name="db-export", daemon=True)
+            self._export_thread.start()
+
+    def _export_loop(self) -> None:
+        while True:
+            with self._export_lock:
+                if not self._export_pending:
+                    return
+                self._export_pending = False
+                root = self._export_root
+            try:
+                self.export(root)
+            except Exception:  # noqa: BLE001 — фоновый экспорт не должен ронять процесс
+                pass
 
     def snapshot(self) -> Json:
         return {"chats": self.chats, "conferences": self.conferences, "models": self.models}
@@ -88,10 +149,48 @@ class Workspace:
         self._ensure_counts()
         self.generation += 1
 
-    def reload_from_disk(self) -> bool:
+    def reload_from_disk(self) -> None:
+        """Read the disk again. Does not plant the sample and does not write."""
         data = load_workspace()
         self._apply_loaded(data)
-        return bool(data.get("seeded"))
+
+    def load_sample(self) -> bool:
+        """Replace an empty workspace with build_seed. Refuses when anything is already stored."""
+        if self.chats or self.conferences or self.models:
+            return False
+        from app.seed import build_seed
+
+        seeded = build_seed()
+        for conference in seeded["conferences"]:
+            conference["apiKeys"] = {}
+        self._apply_loaded(
+            {
+                "chats": seeded["chats"],
+                "conferences": seeded["conferences"],
+                "models": seeded["models"],
+            }
+        )
+        return True
+
+    def save_benchmark(self, counts: dict[str, str], task: Json | None) -> str | None:
+        """Store counts and an optional task on the first conference. Returns a notice if it cannot."""
+        for model_id, raw in counts.items():
+            self.benchmark_counts[model_id] = raw
+        if task:
+            self.custom_tasks.append(task)
+        if not self.conferences:
+            if task or counts:
+                return "Нет конференции: бенчмарк сохранён только в этой сессии и на диск не записан"
+            return None
+        conference = self.conferences[0]
+        conference["customTasks"] = [dict(item) for item in self.custom_tasks]
+        conference["benchmarkCounts"] = dict(self.benchmark_counts)
+        conference["updatedAt"] = now_ms()
+        for other in self.conferences[1:]:
+            other.pop("customTasks", None)
+            other.pop("benchmarkCounts", None)
+        self.touch()
+        return None
 
     def purge_expired(self) -> int:
         cutoff = now_ms() - TRASH_TTL_MS
@@ -306,6 +405,7 @@ class Workspace:
         chat_models = self._chat_models(chat)
         assistants: list[Json] = []
         cite_text = (citation or {}).get("text") if citation else None
+        marked_bugs = marked_bug_count(chat)
         if chat.get("viewMode") == "compact":
             judge = next((item for item in chat_models if item.get("role") == "judge"), None)
             if judge is None and chat_models:
@@ -330,7 +430,7 @@ class Workspace:
                 assistant: Json = {
                     "id": uid("msg"),
                     "role": "assistant",
-                    "content": mock_reply(text, judge, cite_text),
+                    "content": mock_reply(text, judge, cite_text, marked_bugs),
                     "modelId": judge.get("id"),
                     "modelRole": judge.get("role"),
                     "timestamp": moment + 1,
@@ -348,7 +448,7 @@ class Workspace:
                 assistant = {
                     "id": uid("msg"),
                     "role": "assistant",
-                    "content": mock_reply(text, model, cite_text),
+                    "content": mock_reply(text, model, cite_text, marked_bugs),
                     "modelId": model.get("id"),
                     "modelRole": "scientist",
                     "timestamp": moment + index + 1,
@@ -362,7 +462,7 @@ class Workspace:
                 assistant = {
                     "id": uid("msg"),
                     "role": "assistant",
-                    "content": f"Синтез: {mock_reply(text, model, cite_text)}",
+                    "content": f"Синтез: {mock_reply(text, model, cite_text, marked_bugs)}",
                     "modelId": model.get("id"),
                     "modelRole": "judge",
                     "timestamp": moment + len(scientists) + index + 1,
@@ -414,7 +514,7 @@ class Workspace:
             if found and found.get("role") == "scientist":
                 scientists.append(found)
         moment = now_ms()
-        target["content"] = f"[переген.] {mock_reply(question, model)}"
+        target["content"] = f"[переген.] {mock_reply(question, model, marked_bugs=marked_bug_count(chat))}"
         target["timestamp"] = moment
         if chat.get("viewMode") == "compact" or target.get("conferenceReasoning"):
             target["conferenceReasoning"] = [
@@ -475,6 +575,9 @@ class Workspace:
         chat = self.chat(chat_id)
         if not chat:
             return False
+        forks = chat.get("forks") or []
+        if not any(item.get("id") == fork_id for item in forks):
+            return False
         chat["activeForkId"] = fork_id
         self.touch()
         return True
@@ -525,44 +628,44 @@ class Workspace:
         self.touch()
         return True
 
-    def save_model(self, model_id: str | None, data: Json) -> str | None:
+    def _named_model(self, data: Json) -> tuple[str, str] | None:
         if data.get("provider") not in PROVIDERS or data.get("role") not in ROLES:
             return None
-        if not (data.get("name") or "").strip() or not (data.get("model") or "").strip():
+        model_name = (data.get("model") or "").strip()
+        name = (data.get("name") or "").strip()
+        if not name and model_name:
+            role = "судья" if data.get("role") == "judge" else "учёный"
+            name = f"{model_name} · {role}"
+        if not name or not model_name:
             return None
+        return name, model_name
+
+    def save_model(self, model_id: str | None, data: Json) -> str | None:
+        named = self._named_model(data)
+        if not named:
+            return None
+        name, model_name = named
+        prompt = data.get("systemPrompt")
+        if prompt is None:
+            prompt = ""
+        fields = {
+            "name": name,
+            "model": model_name,
+            "provider": data["provider"],
+            "role": data["role"],
+            "systemPrompt": prompt,
+            "color": data.get("color") or "#3b82f6",
+            "isCrossProvider": bool(data.get("isCrossProvider")),
+        }
         if model_id:
             current = self.model(model_id)
             if not current:
                 return None
-            current.update(
-                {
-                    "name": data["name"].strip(),
-                    "model": data["model"].strip(),
-                    "provider": data["provider"],
-                    "role": data["role"],
-                    "systemPrompt": data.get("systemPrompt") or "",
-                    "color": data.get("color") or "#3b82f6",
-                }
-            )
-            if data.get("isCrossProvider"):
-                current["isCrossProvider"] = True
-            else:
-                current.pop("isCrossProvider", None)
+            current.update(fields)
             self.touch()
             return model_id
         new_id = uid("m")
-        self.models.append(
-            {
-                "id": new_id,
-                "name": data["name"].strip(),
-                "model": data["model"].strip(),
-                "provider": data["provider"],
-                "role": data["role"],
-                "systemPrompt": data.get("systemPrompt") or "",
-                "color": data.get("color") or "#3b82f6",
-                **({"isCrossProvider": True} if data.get("isCrossProvider") else {}),
-            }
-        )
+        self.models.append({"id": new_id, **fields})
         self.benchmark_counts[new_id] = "1"
         self.touch()
         return new_id
@@ -612,10 +715,13 @@ class Workspace:
                 prev.pop("flaggedBy", None)
             else:
                 prev[key] = value
+        was_bug = _is_bug_kind((marks.get(target_id) or {}).get("hallucination"))
         marks[target_id] = prev
         chat["marks"] = marks
         chat["updatedAt"] = now_ms()
         self.touch()
+        if _is_bug_kind(prev.get("hallucination")) and not was_bug and similar_bug_limit_reached(chat):
+            self.notice = SIMILAR_BUG_NOTICE
         return True
 
     def cycle_hallucination(self, chat_id: str, target_id: str) -> bool:
@@ -777,6 +883,8 @@ class Workspace:
             self.focus_message_id = focus
         if changed_flag:
             self.touch()
+            if similar_bug_limit_reached(chat):
+                self.notice = SIMILAR_BUG_NOTICE
         return bool(changed_flag)
 
 

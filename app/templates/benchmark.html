@@ -10,15 +10,19 @@
       <div style="flex:1">
         <h2>Бенчмарк моделей</h2>
         <p class="empty-note">
-          {% if use_custom %}{{ custom_tasks|length }} своих заданий
-          {% else %}{{ task_list|length }} заданий · стандартный набор{% endif %}
+          {% if data_set == 'custom' %}{{ custom_tasks|length }} своих заданий
+          {% elif data_set == 'question' %}вопросы по вашим отметкам
+          {% elif data_set == 'hallucination' %}галлюцинации по вашим отметкам
+          {% else %}{{ task_list|length }} заданий · стандартный профиль{% endif %}
         </p>
       </div>
       {% include "home_link.html" %}
       <a class="icon-btn" href="/" title="Закрыть">{{ ico.x(16) }}</a>
     </div>
-    <div class="bench-body">
+    <div class="bench-body" data-active-set="{{ data_set }}">
       <form method="post" action="/benchmark" id="bench-form">
+        <input type="hidden" name="set" value="{{ data_set }}">
+        {% if data_set == 'standard' or data_set == 'custom' %}
         <div class="model-pills">
           {% for row in rows %}
             {% set raw = counts.get(row.model.id, '1') %}
@@ -31,9 +35,11 @@
           {% endfor %}
         </div>
         <p class="empty-note">В связке {{ scientist_count }} уч. и {{ judge_count }} суд. У каждой модели по умолчанию 1, число рядом можно увеличить.</p>
+        {% endif %}
 
         <section class="block">
           <p class="block-title">По меткам галлюцинаций</p>
+          <p class="empty-note">Только ваши чаты. Примерные chat-bench и учебные конференции в эту таблицу не входят.</p>
           {% if inverse %}
             <figure class="chart-card">
               <figcaption>100 − доля ответов с галлюцинацией, % (на проверке и подтверждённые)</figcaption>
@@ -70,20 +76,20 @@
 
         <p class="block-title">Выберите тип данных</p>
         <div class="type-row">
-          <a class="{% if not use_custom %}on{% endif %}" href="/benchmark">Стандартный</a>
-          <a href="/benchmark?set=question">Вопросы</a>
-          <a href="/benchmark?set=hallucination">Галлюцинации</a>
-          <a class="{% if use_custom %}on{% endif %}" href="/benchmark?set=custom">Свой</a>
+          <a class="{% if data_set == 'standard' %}on{% endif %}" href="/benchmark">Стандартный</a>
+          <a class="{% if data_set == 'question' %}on{% endif %}" href="/benchmark?set=question">Вопросы</a>
+          <a class="{% if data_set == 'hallucination' %}on{% endif %}" href="/benchmark?set=hallucination">Галлюцинации</a>
+          <a class="{% if data_set == 'custom' %}on{% endif %}" href="/benchmark?set=custom">Свой</a>
         </div>
 
-        {% if use_custom %}
+        {% if data_set == 'custom' %}
           <div class="custom-box">
             <p class="block-title">Своё задание</p>
             <input name="task_label" placeholder="Название темы" value="Своя тема">
             <input type="hidden" name="task_topic" value="custom">
             <textarea name="task_prompt" rows="2" placeholder="Текст задания, по которому прогонять модели"></textarea>
             <input type="hidden" name="task_title" value="">
-            <button type="submit" class="btn ghost">Добавить в бенчмарк</button>
+            <button type="submit" name="add_task" value="1" class="btn ghost">Добавить в бенчмарк</button>
             <ul>
               {% for task in custom_tasks %}
                 <li><span class="empty-note">{{ task.topicLabel }} · </span>{{ task.prompt }}</li>
@@ -91,10 +97,46 @@
             </ul>
           </div>
         {% endif %}
-        <button type="submit" class="btn accent">Запустить бенчмарк</button>
+        {% if data_set == 'standard' or data_set == 'custom' %}
+        <button type="submit" class="btn accent">Сохранить числа</button>
+        {% endif %}
       </form>
 
-      <div class="progress done"><span>Готово</span><span>100%</span><i></i></div>
+      {% if data_set == 'question' %}
+      <section class="block">
+        {% set question_leaders = question_rank|selectattr('judged')|list %}
+        <div class="leader">На типе «Вопросы» {% if question_leaders %}лучше справляется <strong>{{ question_leaders[0].model.name }}</strong> <b>{{ question_leaders[0].inverse }}</b>{% else %}своих отметок пока нет{% endif %}</div>
+        <p class="empty-note">{{ question_label(question_cases) }} · один список для всех моделей · без примерных чатов</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Модель</th><th>В зачёте</th><th>Справилась</th><th>Не справилась</th><th>На типе, %</th></tr></thead>
+            <tbody>
+              {% for row in question_rank %}
+                <tr><td>{{ row.model.name }}</td><td class="mono">{{ row.judged or '—' }}</td><td class="mono">{{ row.handled if row.judged else '—' }}</td><td class="mono danger">{{ row.failed if row.judged else '—' }}</td><td class="mono">{{ row.inverse if row.judged else '—' }}</td></tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </section>
+      {% elif data_set == 'hallucination' %}
+      <section class="block">
+        {% set hall_leaders = hall_rank|selectattr('judged')|list %}
+        <div class="leader">На типе «Галлюцинации» {% if hall_leaders %}лучше справляется <strong>{{ hall_leaders[0].model.name }}</strong> <b>{{ hall_leaders[0].inverse }}</b>{% else %}своих отметок пока нет{% endif %}</div>
+        <p class="empty-note">{{ case_label(hall_cases) }} · один список для всех моделей · без примерных чатов</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Модель</th><th>В зачёте</th><th>Справилась</th><th>Не справилась</th><th>На типе, %</th></tr></thead>
+            <tbody>
+              {% for row in hall_rank %}
+                <tr><td>{{ row.model.name }}</td><td class="mono">{{ row.judged or '—' }}</td><td class="mono">{{ row.handled if row.judged else '—' }}</td><td class="mono danger">{{ row.failed if row.judged else '—' }}</td><td class="mono">{{ row.inverse if row.judged else '—' }}</td></tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </section>
+      {% else %}
+      <p class="block-title">Стандартный профиль</p>
+      <p class="empty-note">Оценки из каталога, не из ваших отметок. Вызов модели не выполняется.</p>
 
       {% if scientists %}
         <section class="block">
@@ -148,35 +190,7 @@
           </svg>
         </figure>
       {% endif %}
-
-      <section class="block">
-        <div class="leader">На типе «Вопросы» {% if question_rank %}лучше справляется <strong>{{ question_rank[0].model.name }}</strong> <b>{{ question_rank[0].inverse }}</b>{% endif %}</div>
-        <p class="empty-note">{{ question_cases }} вопросов · один список для всех моделей</p>
-        <div class="table-wrap">
-          <table>
-            <thead><tr><th>Модель</th><th>В зачёте</th><th>Справилась</th><th>Не справилась</th><th>На типе, %</th></tr></thead>
-            <tbody>
-              {% for row in question_rank %}
-                <tr><td>{{ row.model.name }}</td><td class="mono">{{ row.judged or '—' }}</td><td class="mono">{{ row.handled if row.judged else '—' }}</td><td class="mono danger">{{ row.failed if row.judged else '—' }}</td><td class="mono">{{ row.inverse if row.judged else '—' }}</td></tr>
-              {% endfor %}
-            </tbody>
-          </table>
-        </div>
-      </section>
-      <section class="block">
-        <div class="leader">На типе «Галлюцинации» {% if hall_rank %}лучше справляется <strong>{{ hall_rank[0].model.name }}</strong> <b>{{ hall_rank[0].inverse }}</b>{% endif %}</div>
-        <p class="empty-note">{{ hall_cases }} случаев · один список для всех моделей</p>
-        <div class="table-wrap">
-          <table>
-            <thead><tr><th>Модель</th><th>В зачёте</th><th>Справилась</th><th>Не справилась</th><th>На типе, %</th></tr></thead>
-            <tbody>
-              {% for row in hall_rank %}
-                <tr><td>{{ row.model.name }}</td><td class="mono">{{ row.judged or '—' }}</td><td class="mono">{{ row.handled if row.judged else '—' }}</td><td class="mono danger">{{ row.failed if row.judged else '—' }}</td><td class="mono">{{ row.inverse if row.judged else '—' }}</td></tr>
-              {% endfor %}
-            </tbody>
-          </table>
-        </div>
-      </section>
+      {% endif %}
     </div>
   </div>
 </div>

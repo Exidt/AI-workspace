@@ -69,10 +69,18 @@ def public_conference(conference: Json) -> Json:
 
 
 def disk_model(model: Json) -> Json:
+    """Version-1 model record. systemPrompt, color, and isCrossProvider stay on disk.
+
+    apiKeys are not a model field. Conferences strip them separately.
+    """
+    prompt = model.get("systemPrompt")
     return {
         "id": model.get("id"),
         "name": model.get("name"),
         "provider": model.get("provider"),
         "role": model.get("role"),
         "model": model.get("model"),
+        "systemPrompt": "" if prompt is None else prompt,
+        "color": model.get("color") or "#3b82f6",
+        "isCrossProvider": bool(model.get("isCrossProvider")),
     }

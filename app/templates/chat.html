@@ -4,18 +4,22 @@
 {% block content %}
 {% macro bubble(message, owner) %}
   {% set mark = (owner.marks or {}).get(message.id, {}) if owner else {} %}
-  {% set ns = namespace(note='', kind='', target=message.id, rank=0) %}
+  {% set ns = namespace(note='', kind='', target=message.id, rank=0, err=0) %}
   {% if owner %}
     {% for key, item in (owner.marks or {}).items() %}
       {% if key == message.id or key.startswith(message.id ~ '::') %}
         {% set kind = item.hallucination or '' %}
         {% set body = ((item.report or {}).get('checkerNote') or (item.report or {}).get('body') or '') %}
         {% set rank = 3 if kind == 'hallucination' else (2 if kind == 'possible' else (1 if kind == 'false' else 0)) %}
-        {% if body and rank > ns.rank %}
+        {% if rank > ns.rank %}
           {% set ns.note = body %}
           {% set ns.kind = kind %}
           {% set ns.target = key %}
           {% set ns.rank = rank %}
+          {% set ns.err = error_numbers.get(key, 0) %}
+        {% endif %}
+        {% if kind in ['hallucination', 'possible'] and not ns.err %}
+          {% set ns.err = error_numbers.get(key, 0) %}
         {% endif %}
       {% endif %}
     {% endfor %}
@@ -23,7 +27,12 @@
   <article id="m-{{ message.id }}" data-message-id="{{ message.id }}" class="msg {{ message.role }} {% if focus_message_id == message.id %}focus{% endif %}">
     {% if message.role == 'user' %}
       <div class="msg-user-col">
-        <time class="time right">{{ message.timestamp|stamp }}</time>
+        {% set prev_bugs = prior_bugs_before(owner, message.id) %}
+        {% if prev_bugs %}<p class="prev-bug">prev. bug - {{ prev_bugs }}</p>{% endif %}
+        <div class="msg-meta right">
+          {% if numbering.get(message.id) %}<span class="msg-num" title="Номер вопроса">{{ numbering.get(message.id) }}</span>{% endif %}
+          <time class="time">{{ message.timestamp|stamp }}</time>
+        </div>
         {% if message.citation %}
           <a class="cite" href="#m-{{ message.citation.messageId }}">{{ ico.quote(12) }} {{ message.citation.text }}</a>
         {% endif %}
@@ -39,7 +48,10 @@
         <div class="user-bubble body">{{ message.content }}</div>
       </div>
     {% else %}
-      <time class="time">{{ message.timestamp|stamp }}</time>
+      <div class="msg-meta">
+        {% if numbering.get(message.id) %}<span class="msg-num" title="Номер ответа">{{ numbering.get(message.id) }}</span>{% endif %}
+        <time class="time">{{ message.timestamp|stamp }}</time>
+      </div>
       {% if message.conferenceReasoning or message.reasoning %}
         <button type="button" class="reason-btn" data-reasoning-toggle title="Открыть ход мыслей: рассуждения двух учёных и судьи перед итогом">
           {{ ico.lightbulb(16, 1.5) }}
@@ -73,18 +85,19 @@
       <div class="assistant-body body">{{ message.content }}{% if message.delta is defined and message.delta is not none and message.delta is not string %} <span class="mini-tag">Δ {{ message.delta }}</span>{% endif %}</div>
       {% if ns.note and owner %}
         <a class="report {{ ns.kind }}" href="/chats/{{ owner.id|q }}?report=hallucination&target={{ ns.target|q }}">
-          {% if ns.kind == 'possible' %}На проверку: {% elif ns.kind == 'false' %}Ложная: {% else %}Репорт: {% endif %}{{ ns.note|replace('\n', ' ') }}
+          {% if ns.err %}<span class="err-num" title="Ошибка №{{ ns.err }} в этом чате">{{ ns.err }}</span> {% endif %}{% if ns.kind == 'possible' %}На проверку: {% elif ns.kind == 'false' %}Ложная: {% else %}Репорт: {% endif %}{{ ns.note|replace('\n', ' ') }}
         </a>
       {% endif %}
       {% if owner and not owner.deletedAt %}
         <div class="msg-actions">
           <div class="mark-row">
+            {% if ns.err %}<span class="err-num" title="Ошибка №{{ ns.err }} в этом чате">{{ ns.err }}</span>{% endif %}
             <a class="brain {{ ns.kind if ns.kind in ['possible', 'hallucination', 'false'] else '' }}" href="/chats/{{ owner.id|q }}?report=hallucination&target={{ ns.target|q }}" title="Открыть репорт о галлюцинации">{{ ico.brain(14, 1.75) }}</a>
             <form class="quality" method="post" action="/chats/{{ owner.id|q }}/marks/{{ message.id|q }}">
               <input type="hidden" name="hallucination" value="{{ mark.hallucination or 'unmarked' }}">
               <span>Кач.</span>
-              <input type="range" name="quality" min="0" max="100" value="{{ mark.quality if mark.quality is not none else 50 }}" onchange="this.form.requestSubmit()" title="Качество / удовлетворённость">
-              <span>{{ mark.quality if mark.quality is not none else '—' }}</span>
+              <input type="range" name="quality" min="0" max="100" value="{{ mark.quality if mark.quality is number else 0 }}" onchange="this.form.requestSubmit()" title="Качество / удовлетворённость. Пока оценки нет, ползунок стоит на нуле, а не на середине.">
+              <span>{{ mark.quality if mark.quality is number else '—' }}</span>
             </form>
           </div>
           <div class="hover-icons">
@@ -106,13 +119,21 @@
       {% include "home_link.html" %}
       {% if folder_kind == 'hall' %}<span class="danger-ico">{{ ico.library(16) }}</span>
       {% elif folder_kind == 'bug' %}<span class="danger-ico">{{ ico.bug(16) }}</span>
-      {% else %}<span class="warn-ico">{{ ico.pen_line(16) }}</span>{% endif %}
+      {% elif folder_kind == 'prompt' %}<span class="warn-ico">{{ ico.pen_line(16) }}</span>
+      {% elif folder_kind == 'unsorted' %}<span class="muted-ico">{{ ico.inbox(16) }}</span>
+      {% else %}<span class="muted-ico">{{ ico.folder(16) }}</span>{% endif %}
       <h2>{{ folder_title }}</h2>
-      <span class="badge {% if folder_kind == 'prompt' %}warn{% else %}danger{% endif %}">
-        {% if folder_kind == 'hall' %}{{ hall_groups|length }}{% elif folder_kind == 'bug' %}{{ derived.bug.falseAlarms|length + derived.bug.byAi|length + derived.bug.byOperator|length }}{% else %}{{ derived.prompt.falseAlarms|length + derived.prompt.byAi|length + derived.prompt.byOperator|length }}{% endif %}
+      <span class="badge {% if folder_kind == 'prompt' %}warn{% elif folder_kind == 'conf' or folder_kind == 'unsorted' %}{% else %}danger{% endif %}">
+        {% if folder_kind == 'hall' %}{{ hall_groups|length }}{% elif folder_kind == 'bug' %}{{ derived.bug.falseAlarms|length + derived.bug.byAi|length + derived.bug.byOperator|length }}{% elif folder_kind == 'prompt' %}{{ derived.prompt.falseAlarms|length + derived.prompt.byAi|length + derived.prompt.byOperator|length }}{% else %}{{ folder_chats|length }}{% endif %}
       </span>
     </header>
-    {% if folder_kind == 'hall' %}
+    {% if folder_kind == 'conf' or folder_kind == 'unsorted' %}
+      {% for item in folder_chats %}
+        <div class="chat-row">
+          <a href="/chats/{{ item.id|q }}">{{ ico.message_square(12) }}<span>{{ item.title }}</span>{% if item.isForked %}<i class="mini-tag" title="Развилка">fork</i>{% endif %}{% if item.viewMode == 'expanded' %}<i class="mini-tag" title="Подробный вид">exp</i>{% endif %}</a>
+        </div>
+      {% else %}<p class="empty-note">Пусто</p>{% endfor %}
+    {% elif folder_kind == 'hall' %}
       <p class="empty-note">Ссылка открывает чат целиком. Счётчик — до первой галлюцинации.</p>
       {% for chat_id, items in hall_groups %}
         <a class="link-row" href="/chats/{{ chat_id|q }}#m-{{ items[0].messageId|q }}">
@@ -124,7 +145,7 @@
       {% set pack = derived.bug if folder_kind == 'bug' else derived.prompt %}
       {% for title, key, tone in [('Ложные срабатывания', 'falseAlarms', 'blue'), ('Галлюцинации ИИ' if folder_kind == 'bug' else 'Вопросы ИИ', 'byAi', 'gold'), ('Галлюцинации оператора' if folder_kind == 'bug' else 'Вопросы оператора', 'byOperator', 'red'), ('Общие галлюцинации' if folder_kind == 'bug' else 'Общие вопросы', 'allHallucinations', '')] %}
         <button type="button" class="sub-btn {{ tone }}" data-toggle="page-{{ key }}"><span data-chevron>{{ ico.chevron_right(12) }}</span><span>{{ title }}</span><em>{{ pack[key]|length }}</em></button>
-        <div id="page-{{ key }}">
+        <div id="page-{{ key }}" hidden>
           {% for link in pack[key] %}
             <a class="bug-row" href="/chats/{{ link.chatId|q }}#m-{{ link.messageId|q }}" title="{{ link.chatTitle }}&#10;{{ link.timeLabel }}&#10;{{ link.excerpt }}">
               <span class="title">{{ link.chatTitle }}</span>
@@ -143,7 +164,7 @@
     <form method="post" action="/trash/purge"><button class="btn ghost" type="submit">Очистить старше 30 суток</button></form>
     {% for row in trash_rows %}
       <div class="chat-row">
-        <a href="/chats/{{ row.chat.id|q }}">{{ ico.message_square(12) }}<span>{{ row.chat.title }}</span><em class="count">ещё {{ row.days }} дн.</em></a>
+        <a href="/chats/{{ row.chat.id|q }}">{{ ico.message_square(12) }}<span>{{ row.chat.title }}</span><em class="count">{{ days_left_label(row.days) }}</em></a>
         <form method="post" action="/chats/{{ row.chat.id|q }}/restore">
           <button class="icon-btn" type="submit" title="Восстановить чат из корзины">{{ ico.rotate_ccw(14) }}</button>
         </form>
@@ -183,7 +204,15 @@
           <button type="submit" class="btn accent">Создать чат</button>
         </div>
       </form>
+      <form class="dialog home-card" method="post" action="/workspace/sample">
+        <div class="dialog-body">
+          <p class="empty-note">Пример — учебные чаты. Это не ваши переписки и не ваша статистика. Кнопка срабатывает только на пустой базе.</p>
+          <button type="submit" class="btn ghost">Загрузить пример</button>
+        </div>
+      </form>
     </div>
+    {% if settings %}{% include "settings.html" %}{% endif %}
+    {% if editing %}{% include "models.html" %}{% endif %}
   </div>
 </section>
 {% elif missing %}
@@ -201,28 +230,39 @@
           {% if chat.attachments %} · вложений: {{ chat.attachments|length }}{% endif %}
         </p>
       </div>
+      <div class="chat-counter" title="Счётчик диалога: вопросов и ответов в чате. Ошибки в ответах — зарегистрированные системой (на проверку) и оператором (подтверждённые). Обновляются автоматически и сохраняются на диск.">
+        <span class="cc-label">Диалог</span>
+        <span class="cc-pill">Вопросов <b>{{ counters.questions }}</b></span>
+        <span class="cc-pill">Ответов <b>{{ counters.answers }}</b></span>
+        <span class="cc-pill {% if counters.registered %}bad{% endif %}" title="На проверку: {{ counters.possible }} · подтверждено: {{ counters.confirmed }}">Ошибок в ответах <b>{{ counters.registered }}</b></span>
+        {% if error_total %}
+          <span class="cc-errs" title="Ошибки пронумерованы по порядку в ленте: №1 — первая, №2 — вторая и т. д.">
+            {% for n in error_numbers.values() %}<span class="err-num">{{ n }}</span>{% endfor %}
+          </span>
+        {% endif %}
+      </div>
       <div class="tools">
         {% include "home_link.html" %}
         <a class="icon-btn tool" href="/chats/{{ chat.id|q }}/log" title="Открыть лог ветки — полный контекст ИИ₁ → ИИ₂ → судья и галлюцинации">{{ ico.scroll_text(16) }}</a>
         <button type="button" class="icon-btn tool" data-models-trigger title="Модели конференции — выбрать или скорректировать состав для чата">{{ ico.bot(16) }}</button>
         <a class="icon-btn tool" href="/chats/{{ chat.id|q }}?compare=1" title="Сравнить ответы агентов в этом чате и их отметки галлюцинаций">{{ ico.scale(16) }}</a>
-        <a class="icon-btn tool" href="/benchmark" title="Бенчмарк: прогнать выбранные модели по заданиям и найти оптимальный вариант">{{ ico.flask_conical(16) }}</a>
+        <a class="icon-btn tool" href="/benchmark" title="Бенчмарк: каталожные оценки и ваши отметки. Модель не вызывается.">{{ ico.flask_conical(16) }}</a>
         <i class="sep"></i>
         <form class="tool-form" method="post" action="/chats/{{ chat.id|q }}/checks/questions">
-          <button class="icon-btn tool" type="submit" title="{% if question_count %}Проблемных вопросов: {{ question_count }}. Повторный запуск проверит только новые.{% else %}Фоновая проверка — только ещё не проверенные вопросы{% endif %}">{{ ico.file_warning(16) }}</button>
+          <button class="icon-btn tool" type="submit" title="{% if question_count %}Проблемные: {{ question_label(question_count) }}. Повторный запуск проверит только новые.{% else %}Проверить ещё не проверенные вопросы{% endif %}">{{ ico.file_warning(16) }}</button>
           {% if question_count %}<span class="dot-badge warn">{{ question_count }}</span>{% endif %}
         </form>
         <form class="tool-form" method="post" action="/chats/{{ chat.id|q }}/checks/hallucinations">
-          <button class="icon-btn tool" type="submit" title="Решённые (зелёные): {{ hall_counts.confirmed }}, на проверку (красные): {{ hall_counts.possible }}. Автопроверка ставит только «возможные».">{{ ico.alert_triangle(16) }}</button>
-          {% if hall_counts.possible %}<span class="dot-badge danger">{{ hall_counts.possible }}</span>{% endif %}
-          {% if hall_counts.confirmed %}<span class="dot-badge ok">{{ hall_counts.confirmed }}</span>{% endif %}
+          <button class="icon-btn tool" type="submit" title="Подтверждено: {{ hall_counts.confirmed }}, на проверку: {{ hall_counts.possible }}. Автопроверка ставит только «возможные».">{{ ico.alert_triangle(16) }}</button>
+          {% if hall_counts.possible %}<span class="dot-badge warn">{{ hall_counts.possible }}</span>{% endif %}
+          {% if hall_counts.confirmed %}<span class="dot-badge danger">{{ hall_counts.confirmed }}</span>{% endif %}
         </form>
         <i class="sep"></i>
         <form class="tool-form" method="post" action="/chats/{{ chat.id|q }}/view">
           <button class="icon-btn tool {% if chat.viewMode != 'expanded' %}on{% endif %}" name="mode" value="compact" type="submit" title="Кратко — в чате только вердикт судьи, рассуждения спрятаны">{{ ico.layout_list(16) }}</button>
         </form>
         <form class="tool-form" method="post" action="/chats/{{ chat.id|q }}/view">
-          <button class="icon-btn tool {% if chat.viewMode == 'expanded' %}on{% endif %}" name="mode" value="expanded" type="submit" title="Подробно — учёные слева, судьи справа, видно расхождение Δ">{{ ico.columns_2(16) }}</button>
+          <button class="icon-btn tool {% if chat.viewMode == 'expanded' %}on{% endif %}" name="mode" value="expanded" type="submit" title="Подробно — новые ответы учёных слева, судей справа. Уже отправленный краткий ответ остаётся одним вердиктом.">{{ ico.columns_2(16) }}</button>
         </form>
         <i class="sep"></i>
         {% if chat.isForked %}
@@ -237,10 +277,15 @@
         <i class="sep"></i>
         <button type="button" class="icon-btn tool" data-calendar-trigger title="Календарь вопросов">{{ ico.calendar_range(16) }}</button>
         <div class="tool-form">
-          <button type="button" class="icon-btn tool on" data-disk-trigger title="База на диске E: записать или восстановить чаты">{{ ico.hard_drive(16) }}</button>
+          <button type="button" class="icon-btn tool on" data-disk-trigger title="База на диске: записать или восстановить чаты">{{ ico.hard_drive(16) }}</button>
           <div class="pop" id="disk-pop" hidden>
-            <p>{% if db_ok %}Папка: AI DATA BASE{% else %}Диск E не подключён{% endif %}</p>
+            <p>{% if db_ok %}Папка базы подключена{% else %}Диск E не подключён{% endif %}</p>
+            <form method="post" action="/workspace/save">
+              <input type="hidden" name="next" value="/chats/{{ chat.id|q }}">
+              <button type="submit">Записать на диск</button>
+            </form>
             <form method="post" action="/workspace/reload">
+              <input type="hidden" name="next" value="/chats/{{ chat.id|q }}">
               <button type="submit">Восстановить из базы</button>
             </form>
           </div>
@@ -255,8 +300,8 @@
       <div class="chips">
         <span class="dim">Найдено:</span>
         {% if question_count %}<span class="chip warn">Вопросы · {{ question_count }}</span>{% endif %}
-        {% if hall_counts.possible %}<span class="chip bad">На проверку · {{ hall_counts.possible }}</span>{% endif %}
-        {% if hall_counts.confirmed %}<span class="chip ok">Решённые · {{ hall_counts.confirmed }}</span>{% endif %}
+        {% if hall_counts.possible %}<span class="chip warn">На проверку · {{ hall_counts.possible }}</span>{% endif %}
+        {% if hall_counts.confirmed %}<span class="chip bad">Подтверждено · {{ hall_counts.confirmed }}</span>{% endif %}
         {% if hall_counts.false %}<span class="chip false">Ложные · {{ hall_counts.false }}</span>{% endif %}
       </div>
     {% endif %}
@@ -328,10 +373,16 @@
   <script type="application/json" id="cal-data">{{ calendar_days|tojson }}</script>
 
     {% if chat.attachments %}
-      <div class="attach-row">
-        {% for file in chat.attachments %}
-          <span class="attach" title="{{ file.mimeType }} · {{ file.sizeLabel }}">{{ ico.paperclip(12) }} {{ file.name }}</span>
-        {% endfor %}
+      <div class="cap" data-cap>
+        <div class="attach-row cap-body" data-cap-body>
+          {% for file in chat.attachments %}
+            <span class="attach" title="{{ file.mimeType }} · {{ file.sizeLabel }}">{{ ico.paperclip(12) }} {{ file.name }}</span>
+          {% endfor %}
+        </div>
+        <div class="cap-foot" data-cap-foot hidden>
+          <button type="button" class="cap-more" data-cap-more title="Показать следующие вложения">{{ ico.chevron_down(14) }}</button>
+          <button type="button" class="cap-all" data-cap-all>Показать все вложения</button>
+        </div>
       </div>
     {% endif %}
 

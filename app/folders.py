@@ -269,6 +269,16 @@ def list_prompt_folders(chats: list[Json]) -> Json:
     }
 
 
+def case_label(count: int) -> str:
+    mod10 = count % 10
+    mod100 = count % 100
+    if mod10 == 1 and mod100 != 11:
+        return f"{count} случай"
+    if 2 <= mod10 <= 4 and (mod100 < 12 or mod100 > 14):
+        return f"{count} случая"
+    return f"{count} случаев"
+
+
 def question_label(count: int) -> str:
     mod10 = count % 10
     mod100 = count % 100

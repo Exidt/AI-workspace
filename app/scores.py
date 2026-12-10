@@ -89,19 +89,11 @@ def hallucination_scores(chats: list[Json], models: list[Json]) -> list[Json]:
     for chat in chats:
         if chat.get("deletedAt"):
             continue
+        marks = chat.get("marks") or {}
         for message in chat.get("messages") or []:
             if message.get("role") != "assistant":
                 continue
-            slots = []
-            for index, entry in enumerate(message.get("conferenceReasoning") or []):
-                slots.append(
-                    {
-                        "modelId": entry.get("modelId") or message.get("modelId"),
-                        "markId": f"{message.get('id')}::r{index}",
-                    }
-                )
-            slots.append({"modelId": message.get("modelId"), "markId": message.get("id")})
-            for slot in slots:
+            for slot in _slots(message, marks):
                 if not slot["modelId"]:
                     continue
                 kind = ((chat.get("marks") or {}).get(slot["markId"]) or {}).get("hallucination")
@@ -243,14 +235,37 @@ def optimum_index(points: list[Json]) -> int:
     return best
 
 
-def _slots(message: Json) -> list[Json]:
-    slots = []
+_MARK_RANK = {"hallucination": 4, "possible": 3, "false": 2, "ok": 1}
+
+
+def _slots(message: Json, marks: dict | None = None) -> list[Json]:
+    """One answer per model on this message.
+
+    Compact chats store the judge both as the message and again inside
+    conferenceReasoning. Counting both made the inverse rate look cleaner
+    than the marks. A mark on either id still counts for that model.
+    """
+    marks = marks or {}
+    chosen: dict[str, Json] = {}
+    order: list[str] = []
+
+    def consider(model_id: str | None, mark_id: str | None) -> None:
+        if not model_id:
+            return
+        kind = (marks.get(mark_id) or {}).get("hallucination")
+        score = _MARK_RANK.get(kind, 0)
+        current = chosen.get(model_id)
+        if current is None:
+            order.append(model_id)
+            chosen[model_id] = {"modelId": model_id, "markId": mark_id, "kind": kind}
+            return
+        if score > _MARK_RANK.get(current.get("kind"), 0):
+            chosen[model_id] = {"modelId": model_id, "markId": mark_id, "kind": kind}
+
     for index, entry in enumerate(message.get("conferenceReasoning") or []):
-        slots.append(
-            {"modelId": entry.get("modelId") or message.get("modelId"), "markId": f"{message.get('id')}::r{index}"}
-        )
-    slots.append({"modelId": message.get("modelId"), "markId": message.get("id")})
-    return slots
+        consider(entry.get("modelId") or message.get("modelId"), f"{message.get('id')}::r{index}")
+    consider(message.get("modelId"), message.get("id"))
+    return [chosen[model_id] for model_id in order]
 
 
 def _turns(chat: Json) -> list[Json]:
@@ -274,14 +289,17 @@ def collect_cases(chats: list[Json], kind: str) -> list[Json]:
         if chat.get("deletedAt"):
             continue
         for turn in _turns(chat):
-            if kind == "question" and ((chat.get("questionIssues") or {}).get(turn["user"].get("id")) or {}).get("status") == "confirmed":
+            issue = (chat.get("questionIssues") or {}).get(turn["user"].get("id")) or {}
+            if kind == "question" and issue.get("status") == "false":
                 continue
             by_model: dict[str, str] = {}
             for assistant in turn["assistants"]:
-                for slot in _slots(assistant):
+                for slot in _slots(assistant, chat.get("marks")):
                     if not slot["modelId"]:
                         continue
-                    mark = ((chat.get("marks") or {}).get(slot["markId"]) or {}).get("hallucination")
+                    mark = slot.get("kind")
+                    if mark is None:
+                        mark = ((chat.get("marks") or {}).get(slot["markId"]) or {}).get("hallucination")
                     if mark not in ("ok", "false", "possible", "hallucination"):
                         continue
                     failed = mark in ("possible", "hallucination")
