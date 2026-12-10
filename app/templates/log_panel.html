@@ -20,8 +20,8 @@
       <i class="ok">Подтв. · {{ log_confirmed|length }}</i>
       <i class="muted">Ложные · {{ log_false|length }}</i>
     </span>
-    <a class="icon-btn" href="#log-prev" title="Предыдущая запись с галлюцинацией / на проверку">{{ ico.chevron_left(16) }}</a>
-    <a class="icon-btn" href="#log-next" title="Следующая запись с галлюцинацией / на проверку">{{ ico.chevron_right(16) }}</a>
+    <button type="button" class="icon-btn" data-log-nav="prev" title="Предыдущая запись с галлюцинацией / на проверку">{{ ico.chevron_left(16) }}</button>
+    <button type="button" class="icon-btn" data-log-nav="next" title="Следующая запись с галлюцинацией / на проверку">{{ ico.chevron_right(16) }}</button>
   </div>
   {% if log_attention %}
     <div class="log-pills">

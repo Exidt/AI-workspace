@@ -709,6 +709,32 @@ def _normalize(chat: Json, attachments: list[Json]) -> Json:
     return item
 
 
+_SAMPLE_CHAT_IDS = {
+    "chat-physics-1",
+    "chat-physics-2",
+    "chat-physics-3",
+    "chat-health-1",
+    "chat-health-2",
+    "chat-work-1",
+    "chat-work-2",
+    "chat-work-3",
+    "chat-unsorted-1",
+    "chat-unsorted-2",
+    "chat-trash-1",
+    "chat-prompt-test",
+}
+
+
+def is_sample_chat(chat: Json) -> bool:
+    """True for build_seed rows. They are not the operator's own marks."""
+    chat_id = str(chat.get("id") or "")
+    if chat_id.startswith("chat-bench-"):
+        return True
+    if chat.get("conferenceId") == "conf-bench":
+        return True
+    return chat_id in _SAMPLE_CHAT_IDS
+
+
 def build_seed(moment: int | None = None) -> Json:
     now = now_ms() if moment is None else moment
     attachments = attachments_for(now)

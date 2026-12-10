@@ -1,12 +1,12 @@
 {% import "icons.html" as ico %}
 <div class="overlay">
-  <a class="overlay-bg" href="/chats/{{ chat.id|q }}"></a>
+  <a class="overlay-bg" href="{{ back_path }}"></a>
   <form class="dialog wide" method="post" action="{% if editing.id %}/models/{{ editing.id|q }}{% else %}/models{% endif %}">
-    <input type="hidden" name="next" value="/chats/{{ chat.id|q }}">
+    <input type="hidden" name="next" value="{{ back_path }}">
     <div class="dialog-head">
       <h2>{% if editing.id %}Редактировать модель{% else %}Добавить модель{% endif %}</h2>
       {% include "home_link.html" %}
-      <a class="icon-btn" href="/chats/{{ chat.id|q }}">{{ ico.x(16) }}</a>
+      <a class="icon-btn" href="{{ back_path }}">{{ ico.x(16) }}</a>
     </div>
     <div class="dialog-body">
       {% if editing.isCrossProvider %}

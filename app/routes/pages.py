@@ -16,6 +16,7 @@ from app.database import MOSCOW, database_root, stamp
 from app.folders import format_token_count, group_hallucination_chats, question_label, until_first_hallucination
 from app.logs import (
     build_branch_logs,
+    count_hall_kind,
     list_false_hallucinations,
     list_hall_attention,
     list_hallucinations,
@@ -31,7 +32,7 @@ from app.scores import (
     rank_models,
     rank_on_cases,
 )
-from app.seed import AVAILABLE_MODELS, BENCHMARK_TASKS, MODEL_COLORS
+from app.seed import AVAILABLE_MODELS, BENCHMARK_TASKS, MODEL_COLORS, is_sample_chat
 from app.state import workspace
 
 router = APIRouter()
@@ -233,9 +234,9 @@ def _chat_bundle(chat: Json) -> dict:
         "model_map": {item.get("id"): item for item in workspace.models},
         "until": until_first_hallucination(chat),
         "hall_counts": {
-            "confirmed": len(list_hallucinations(chat, workspace.models)),
-            "possible": len(list_possible_hallucinations(chat, workspace.models)),
-            "false": len(list_false_hallucinations(chat, workspace.models)),
+            "confirmed": count_hall_kind(chat, workspace.models, "hallucination"),
+            "possible": count_hall_kind(chat, workspace.models, "possible"),
+            "false": count_hall_kind(chat, workspace.models, "false"),
         },
         "question_count": sum(1 for issue in (chat.get("questionIssues") or {}).values() if issue.get("flagged")),
     }
@@ -254,35 +255,12 @@ def render_chat(request: Request, chat_id: str, **extra):
         target = request.query_params.get("target")
         if mode in ("hallucination", "question") and target:
             report = _report_form(chat, mode, target)
-        edit_id = request.query_params.get("edit_model")
-        editing = None
-        if edit_id == "new":
-            editing = {
-                "id": "",
-                "name": "",
-                "model": "gpt-4o",
-                "provider": "openai",
-                "role": "scientist",
-                "systemPrompt": "",
-                "color": "#3b82f6",
-            }
-        elif edit_id:
-            editing = workspace.model(edit_id)
-        settings_id = request.query_params.get("settings")
-        settings = None
-        if settings_id:
-            found = workspace.conference(settings_id)
-            if found:
-                settings = {key: value for key, value in found.items() if key != "apiKeys"}
         context.update(bundle)
+        context.update(_dialog_context(request, f"/chats/{quote(chat_id, safe='')}"))
         context.update(
             {
                 "active_chat_id": chat_id,
                 "report": report,
-                "editing": editing,
-                "settings": settings,
-                "providers": AVAILABLE_MODELS,
-                "colors": MODEL_COLORS,
                 "missing": False,
                 "compare_open": request.query_params.get("compare") == "1",
             }
@@ -302,8 +280,7 @@ def render_chat(request: Request, chat_id: str, **extra):
                 }
             )
         if request.query_params.get("compare") == "1":
-            context["compare_rows"] = _compare_rows(workspace.chats, workspace.models)
-            context["live_count"] = sum(1 for item in workspace.chats if not is_deleted(item))
+            context["compare_rows"] = _compare_rows([chat], workspace.models)
         context.update(extra)
         return _respond(request, "chat.html", context)
 
@@ -400,11 +377,42 @@ def _report_form(chat: Json, mode: str, target: str) -> dict:
     }
 
 
+def _dialog_context(request: Request, back_path: str) -> dict:
+    settings = None
+    settings_id = request.query_params.get("settings")
+    if settings_id:
+        found = workspace.conference(settings_id)
+        if found:
+            settings = {key: value for key, value in found.items() if key != "apiKeys"}
+    editing = None
+    edit_id = request.query_params.get("edit_model")
+    if edit_id == "new":
+        editing = {
+            "id": "",
+            "name": "",
+            "model": "gpt-4o",
+            "provider": "openai",
+            "role": "scientist",
+            "systemPrompt": "",
+            "color": "#3b82f6",
+        }
+    elif edit_id:
+        editing = workspace.model(edit_id)
+    return {
+        "settings": settings,
+        "editing": editing,
+        "back_path": back_path,
+        "providers": AVAILABLE_MODELS,
+        "colors": MODEL_COLORS,
+    }
+
+
 @router.get("/")
 def home(request: Request, q: str = ""):
     with workspace.lock:
         context = shell_context()
         context["home"] = True
+        context.update(_dialog_context(request, "/"))
         if q.strip():
             context["search_query"] = q
             context["hits"] = workspace.search_all(q)
@@ -522,7 +530,10 @@ def _chart(points: list[Json], y_key: str, mark_optimum: bool = False) -> dict |
 def benchmark_page(request: Request):
     with workspace.lock:
         context = shell_context()
-        use_custom = request.query_params.get("set") == "custom" and bool(workspace.custom_tasks)
+        data_set = request.query_params.get("set") or "standard"
+        if data_set not in ("standard", "question", "hallucination", "custom"):
+            data_set = "standard"
+        use_custom = data_set == "custom"
         tasks = workspace.custom_tasks if use_custom else BENCHMARK_TASKS
         rows = rank_models(workspace.models, tasks)
         counts = dict(workspace.benchmark_counts)
@@ -530,7 +541,8 @@ def benchmark_page(request: Request):
         scientists = sum(1 for row in expanded if row["model"].get("role") == "scientist")
         judges = sum(1 for row in expanded if row["model"].get("role") == "judge")
         points = combined_progression(expanded, scientists, judges) if scientists >= 1 and judges >= 1 else []
-        shares = hallucination_scores(workspace.chats, workspace.models)
+        own_chats = [chat for chat in workspace.chats if not is_sample_chat(chat)]
+        shares = hallucination_scores(own_chats, workspace.models)
         share_points = [
             {
                 "label": row["model"].get("name"),
@@ -544,6 +556,7 @@ def benchmark_page(request: Request):
         context.update(
             {
                 "benchmark": True,
+                "data_set": data_set,
                 "task_list": tasks,
                 "use_custom": use_custom,
                 "custom_tasks": workspace.custom_tasks,
@@ -557,10 +570,10 @@ def benchmark_page(request: Request):
                 "ensemble_caption": "База 2 учёных + 1 судья. Подпись точки — учёные+судьи.",
                 "shares": shares,
                 "inverse": _chart(share_points, "accuracy"),
-                "question_rank": rank_on_cases(workspace.models, collect_cases(workspace.chats, "question")),
-                "hall_rank": rank_on_cases(workspace.models, collect_cases(workspace.chats, "hallucination")),
-                "question_cases": len(collect_cases(workspace.chats, "question")),
-                "hall_cases": len(collect_cases(workspace.chats, "hallucination")),
+                "question_rank": rank_on_cases(workspace.models, collect_cases(own_chats, "question")),
+                "hall_rank": rank_on_cases(workspace.models, collect_cases(own_chats, "hallucination")),
+                "question_cases": len(collect_cases(own_chats, "question")),
+                "hall_cases": len(collect_cases(own_chats, "hallucination")),
                 "providers": AVAILABLE_MODELS,
             }
         )

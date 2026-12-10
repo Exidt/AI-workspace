@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from app.logs import build_branch_logs
+from app.logs import active_mark_ids, iter_assistant_entries
 from app.models import Json, now_ms
 
 CHECKER_NAME = "Ревизор"
@@ -147,19 +147,11 @@ def run_question_check(chat: Json) -> Json:
 
 
 def run_hallucination_check(chat: Json, models: list[Json]) -> Json:
-    logs = build_branch_logs(chat, models)
-    active_id = chat.get("activeForkId") if chat.get("isForked") else None
-    active = next((item for item in logs if item.get("branchId") == active_id), None)
-    if active is None and logs:
-        active = logs[0]
+    """Scan every branch of this chat. The button is on the chat, not on one fork."""
     already = set((chat.get("backgroundChecked") or {}).get("hallucinations") or [])
-    entries = [
-        entry
-        for entry in (active or {}).get("entries") or []
-        if entry.get("kind") in ("scientist", "judge")
-    ]
+    visible = active_mark_ids(chat, models)
     targets = []
-    for entry in entries:
+    for entry in iter_assistant_entries(chat, models):
         target_id = entry.get("markTargetId")
         if target_id in already:
             continue
@@ -184,6 +176,7 @@ def run_hallucination_check(chat: Json, models: list[Json]) -> Json:
     now = now_ms()
     found = 0
     focus_message = None
+    off_branch = False
     marks = dict(chat.get("marks") or {})
     scanned_ids = [entry["markTargetId"] for entry in targets]
     for entry in targets:
@@ -211,6 +204,8 @@ def run_hallucination_check(chat: Json, models: list[Json]) -> Json:
         }
         marks[target_id] = prev
         found += 1
+        if target_id not in visible:
+            off_branch = True
         if focus_message is None:
             focus_message = entry.get("messageId")
     checked = set((chat.get("backgroundChecked") or {}).get("hallucinations") or [])
@@ -228,7 +223,12 @@ def run_hallucination_check(chat: Json, models: list[Json]) -> Json:
         "scanned": len(scanned_ids),
         "pending": len(targets),
         "message": (
-            f"новых: {found} · смотрите лог" if found else f"проверено {len(scanned_ids)}, подозрительных нет"
+            (
+                f"новых: {found} · смотрите лог"
+                + (" · есть в другой ветке" if off_branch else "")
+            )
+            if found
+            else f"проверено {len(scanned_ids)}, подозрительных нет"
         ),
         "changed": True,
         "focusMessageId": focus_message,

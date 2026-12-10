@@ -166,6 +166,33 @@ def build_branch_logs(chat: Json, models: list[Json]) -> list[Json]:
     ]
 
 
+def iter_assistant_entries(chat: Json, models: list[Json]):
+    """Scientist and judge targets in every branch of this chat, once each."""
+    seen: set[str] = set()
+    for log in build_branch_logs(chat, models):
+        for entry in log.get("entries") or []:
+            if entry.get("kind") not in ("scientist", "judge"):
+                continue
+            target_id = entry.get("markTargetId")
+            if not target_id or target_id in seen:
+                continue
+            seen.add(target_id)
+            yield entry
+
+
+def count_hall_kind(chat: Json, models: list[Json], flag: str) -> int:
+    return sum(
+        1
+        for entry in iter_assistant_entries(chat, models)
+        if get_mark(chat, entry.get("markTargetId")).get("hallucination") == flag
+    )
+
+
+def active_mark_ids(chat: Json, models: list[Json]) -> set[str]:
+    log = _active_log(chat, models)
+    return {entry.get("markTargetId") for entry in (log or {}).get("entries") or []}
+
+
 def _active_log(chat: Json, models: list[Json]) -> Json | None:
     logs = build_branch_logs(chat, models)
     active_id = chat.get("activeForkId") if chat.get("isForked") else None
